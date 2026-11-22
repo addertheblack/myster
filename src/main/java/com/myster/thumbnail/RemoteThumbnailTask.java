@@ -41,8 +41,13 @@ public final class RemoteThumbnailTask extends AbstractCancellableCallable<Buffe
     }
 
     /** Empty expected key asks the stream to discover identity on this transfer's own socket. */
-    RemoteThumbnailTask(MysterStream stream, Object transferLock, MysterAddress address,
-                         MysterType type, String filename, int size, Optional<PublicKey> expectedKey) {
+    RemoteThumbnailTask(MysterStream stream,
+                        Object transferLock,
+                        MysterAddress address,
+                        MysterType type,
+                        String filename,
+                        int size,
+                        Optional<PublicKey> expectedKey) {
         this.expectedKey = Objects.requireNonNull(expectedKey);
         this.stream = Objects.requireNonNull(stream);
         this.transferLock = Objects.requireNonNull(transferLock);

@@ -481,7 +481,7 @@ public class TreeMCListTableModel<E> extends MCListTableModel<E> {
         private boolean open = false; 
         
         /**
-         * @param myPath present if this is a container/folder. Empty if this is a lead node.
+         * @param myPath present if this is a container/folder. Empty if this is a leaf node.
          */
         public TreeMCListItem(TreePath parent, ColumnSortable<E> delegate, Optional<TreePath> myPath) {
             this.parent = parent;

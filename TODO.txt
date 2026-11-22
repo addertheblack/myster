@@ -115,7 +115,7 @@ type file can be sent to other admins
           and over again without worrying about where they are. Newscan should prefer thread where the user is mentioned.
     - The hangup button should always be very visible and easy to find. It should be a red button with a phone icon on it. It should be in the same place for all chat rooms.
             It can be in multiple places but it should always be in the same place for all chat rooms. There's nothing worse then being unable to find the hangup button when you need it.
-  - People who are "on" the server should be visible somehwere in the UI. Messages sent to them directly should be possible.
+  - People who are "on" the server should be visible somewhere in the UI. Messages sent to them directly should be possible.
   - Chats are always persistent and saved on the server.
   - Add audio chat
   - Add video chat
