@@ -20,8 +20,7 @@ shared-room relationship; the split does not introduce unrelated voice rooms or
 a second identity system.
 
 This specification defines product outcomes. Transport, codecs, libraries, UI
-toolkits, and delivery order belong to design. Historical work is context, not
-evidence that hosted multi-participant rooms are already delivered.
+toolkits, and delivery order belong to design.
 
 ### Sources and authority
 
@@ -35,16 +34,9 @@ evidence that hosted multi-participant rooms are already delivered.
   existing connecting server identity; the earlier abbreviation was a dictation error.
 - **U11:** Maintainer's scope split, 18 November 2026: separate text chat from
   voice/video chat into two documents so their features can be balanced independently.
-- **H1:** [Voice-channel design exploration](../design/Myster_WebRTC_Voice_Design_Exploration.docx),
-  4 October 2026. Historical voice, transport, WebRTC, and Swing discussion.
-- **H2:** [WebRTC calling phase index](../plans/webrtc-video-call.md) and
-  [basic calling plan](../plans/webrtc-phase-4-basic-calling.md). A separate
-  one-to-one calling effort, not delivery of hosted community rooms.
 
-Later user clarifications supersede earlier wording. H1's voice-only boundary and
-H2's exclusion of community rooms do not override the requested voice/video scope.
-The split retains existing priorities without committing either baseline to a
-schedule.
+Later user clarifications supersede earlier wording. The split retains existing
+priorities without committing either baseline to a schedule.
 
 ## 2. Vocabulary, success, and priorities
 
@@ -132,8 +124,7 @@ audio/video room at a time across open hosts.
 Rationale: room-associated voice/video, gain control, device choice, mute, and
 camera control are necessary for the requested usable live experience. Echo
 cancellation, noise suppression, background blur, and speaking indicators are
-important optional improvements. Other H1 conveniences do not become requirements
-merely by appearing in the old design.
+important optional improvements.
 
 ### 3.3 Transcription
 
@@ -185,7 +176,7 @@ companion's A-001. Proposed assumptions remain proposals, not user approvals.
 | Feature balancing needs its own baseline. | All local requirements; companion REQ-031 | U11 separates text and media decisions. Preserve priorities and shared-room integration. Media Musts are not text-chat prerequisites. |
 | Shared identity and room foundations remain imports. | REQ-029; companion REQ-001–002, REQ-010–011 | Use the linked authoritative rows. Design reviews the integration boundary; the document split does not select components or transport. |
 | Privileges and access controls can follow working chat. | REQ-029; companion REQ-004–009, REQ-045–046 | U9 removes the access-control prerequisite. When controls are included, live participation respects them. Shared ban semantics remain Q-017. |
-| Voice/video can be substantial. | REQ-029–030, REQ-032–033, REQ-050–052, REQ-056–062 | Preserve Must priorities. Design evaluates historical transport/native findings and hosted-room feasibility. Any omitted Must requires scope renegotiation. H1/H2 do not prove room delivery. |
+| Voice/video can be substantial. | REQ-029–030, REQ-032–033, REQ-050–052, REQ-056–062 | Preserve Must priorities. Design evaluates transport options and hosted-room feasibility. Any omitted Must requires scope renegotiation. |
 | Persistent transcription crosses the document boundary. | REQ-051; companion REQ-010, REQ-012, REQ-040 | Keep this Could optional. Resolve Q-022 if included; do not prescribe a provider or treat it as a dependency of text or media. |
 | One-live-room enforcement has a proposed boundary. | REQ-052 | Carry A-005 into design. Do not infer coordination across separate devices or grouped CIDs as an added guarantee. |
 
@@ -216,8 +207,8 @@ The design consumer must:
   assumptions, and optional-feature questions. Import shared requirements from
   the companion rather than redefining them.
 - Cite affected requirements for significant architectural decisions and record
-  a companion decision log. Reconcile hosted-room scope with H1/H2, transport/native
-  constraints, and existing Myster identity and room facilities.
+  a companion decision log. Evaluate transport constraints against the hosted-room
+  scope and existing Myster identity and room facilities.
 - Include every requirement owned here exactly once in a
   `Requirement | Priority | Design component | Status` matrix, linking the
   contributing design sections. Identify imported prerequisites separately.

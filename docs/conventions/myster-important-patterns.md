@@ -711,6 +711,25 @@ setter or global lookup into the stream implementation. Transport peer-key obser
 association with an expected CID comes from the resolver/expected-key connection contract.
 
 
+## Server transport refactor constraints (planned)
+
+The [server channel transport plan](../plans/server-channel-transport.md) is planning,
+not implemented behavior. Its compatibility boundary is the existing `MysterSocket`
+stream facade carried by `ConnectionContext`; most server section bodies do not use
+concrete Java socket classes. `ServerStreamHandler` centralizes section acceptance.
+
+- Current `ConnectionRunnable` closes its socket and fires disconnect events when
+  its worker exits. A future async transfer must move that ownership explicitly.
+- `BoundedExecutor(120, ...)` limits running workers, not all accepted connections;
+  its pending work queue is not an admission bound for long-lived async sessions.
+- `BandwidthManager.requestBytesIncoming/Outgoing` can sleep. Existing throttled
+  streams are appropriate for workers and cannot run on the shared selector thread.
+- `IdentityKeyManager` currently implements socket-oriented `X509KeyManager` hooks;
+  the engine migration must preserve identity selection, including engine alias hooks.
+- Preserve the existing read-timeout policy above. `Socket.setSoTimeout` does not
+  make raw `SocketChannel.read` calls timed reads. A channel/TLS adapter needs to
+  preserve blocking stream behavior, not merely substitute socket types.
+
 ## Server identity refactoring direction
 
 The server CID/public key is the canonical server identity. Addresses are connection endpoints;
@@ -842,31 +861,12 @@ Date serialization writes epoch millis as an ordinary integer; decoding does not
 object. `/ImageTakenAtMillis` remains a long. The view delegates display conversion unchanged,
 including the existing exception when converting an object array containing null to text.
 
-## Shared WebRTC transport planning constraints
+## Datagram transport contracts
 
-For the planned call feature, `DatagramProtocolManager` identifies the two-byte transport code
-but passes the whole prefixed datagram to `DatagramTransport.packetReceived`; the media bridge
-must strip its own prefix. `TransportManager` must not escape `mutateTransportManager`, and native
-callbacks must not run under that manager's monitor. `DatagramSender` is fire-and-forget; the current
-`AsyncDatagramSocket` queue is unbounded and send exceptions are swallowed, so the spike must verify
-how to bridge the pinned native API's sent-packet notifications. Each queued datagram can carry
-its native packet ID/metadata; reproduce the pinned native send-attempt event semantics.
-An inspected upstream adapter emits its event even on a failed send attempt; success-only
-notification must not be assumed.
-There is no later Java UDP delivery callback or byte-range mapping. The planned separate datagram-refactoring phase uses a small fixed UDP media queue with non-blocking rejection
-on overflow. Peek at its head; remove only after a complete send, retain on zero/would-block,
-and wait for write readiness rather than spin. Definitive errors must not jam the head forever.
-That phase adds separate reader and sole-writer workers per socket on the same channel; preserve legacy submission
-behavior and coordinate socket recreation/close. Tune queue size from burst/latency measurements.
-Keep this production refactor separate from the initial native WebRTC feasibility spike.
-
-An accepted TCP section remains owned by `ConnectionRunnable`. A media section must retain
-stream ownership until its bridge closes; returning while native code continues reading creates
-a competing reader. `ServerFacade.changePort` migrates tracked transaction protocols, not arbitrary
-media transports; the planned bridge needs an explicit registration/termination lifecycle. Native
-packet-factory injection is a feasibility gate, not an existing Java wrapper capability. See
-[the shared-transport phase plan](../plans/webrtc-phase-3-shared-transport.md).
-
+`DatagramProtocolManager` identifies the two-byte transport code and passes the whole
+prefixed datagram to `DatagramTransport.packetReceived`. Keep `TransportManager` inside
+the `mutateTransportManager` callback. `DatagramSender` is fire-and-forget. The current
+`AsyncDatagramSocket` send queue is unbounded and swallows send exceptions.
 
 ## Cache-first server search integration constraints
 

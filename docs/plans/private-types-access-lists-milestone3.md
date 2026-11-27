@@ -1,5 +1,7 @@
 # Private Types — Milestone 3: Type Metadata Resolution & Import
 
+> **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: keeps access-list distribution and reusable blocking MysterSocket operations compatible with the incoming transport refactor.
+
 > **Related plan:** [Myster resource links](./myster-resource-links.md) — follow-up: pins type metadata and import requests to the browser window public key.
 
 **Milestone**: 3 of N  

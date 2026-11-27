@@ -1,8 +1,8 @@
 # Epic Technical Design Document: Myster Chat
 
-**Revision:** Initial draft — 22 November 2026\
-**Architectural maturity:** Exploring; protocol foundation captured, epic design incomplete.\
-**Delivery state:** No chat implementation or project plans created by this design.\
+**Revision:** Working draft — 26 November 2026\
+**Architectural maturity:** Exploring; protocol, async dispatch, and shared server I/O direction captured, epic design incomplete.\
+**Delivery state:** Transport prerequisite planned; no chat implementation or chat project plans.\
 **Requirements:** [Text-chat specification, revision 0.10](../requirements/chat.md). Its readiness is “Ready with assumptions for epic design”; this is not an approved release baseline.\
 **Decision log:** [Chat architectural decisions](chat-decisions.md).\
 **Related scope:** [Live voice/video requirements](../requirements/voice-video-chat.md), designed separately using the same host/room foundations.
@@ -46,9 +46,27 @@ excluded, core search is host-local, and live media has its own baseline.
   section `6000`; a stream of typed Myster MessagePak objects; protocol controls;
   asynchronous bidirectional commands with a reply Boolean and correlation
   number; and typed one-way events.
+- **C2 — Maintainer's server-core clarification, 22 November 2026:** an async core
+  receives complete MessagePak objects and dispatches to a handler for each object
+  type. Command handling dispatches again by command subtype. Handlers receive a
+  context for interacting with server services. A `sendTextMessage` command can
+  publish a new-text event to subscribers of the target conversation.
+- **C3 — Maintainer's server-I/O proposal, 24 November 2026:** one thread waits
+  for activity across connected TCP streams, receives objects for handler
+  dispatch, and wakes to send outbound messages submitted through handler context,
+  following the existing Myster UDP socket pattern.
+- **C4 — Maintainer's framing clarification, 24 November 2026:** use the existing
+  `writeMessagePack` format, which writes the encoded byte length with `writeInt`
+  before the MessagePak bytes. An async receiver buffers the length prefix and
+  then the indicated payload until one complete frame is available.
+- **C5 — Maintainer's transport-refactor scope and planning request, 26 November 2026:**
+  existing server handlers are blocking and most incoming connections encrypted.
+  Plan the shared operator/connection/TLS refactor first, using the existing
+  `MysterSocket` abstraction to preserve handler behavior.
 - **E1 — Repository evidence:** the stream section dispatcher, MessagePak
-  codec/framing, TLS identity context, and server-link facilities linked below.
-- **Author proposals:** draft field names, framing reuse, correlation-number
+  codec/framing, TLS identity context, UDP selector/queue pattern, and server-link
+  facilities linked below. The current TCP/TLS transport uses blocking streams.
+- **Author proposals:** draft field names, frame limits, correlation-number
   allocation rules, and session mechanics are explicitly identified in §4–5
   and the decision log. They are not additional maintainer confirmations.
 
@@ -95,8 +113,10 @@ empty-room, error, cancellation, and restart behavior need further design.
 | [ServerStreamHandler](../../src/main/java/com/myster/net/stream/server/ServerStreamHandler.java) | Sends and flushes the standard acceptance byte `1` before invoking the section body. | Reuse the existing section-entry convention; no MessagePak frames before acceptance. |
 | [ServerFacade](../../src/main/java/com/myster/net/server/ServerFacade.java) | Registers connection sections. | Register the future chat handler through the existing server. |
 | [MessagePak](../../src/main/java/com/myster/mml/MessagePak.java) | Existing MessagePack map/tree API and bounded decoder. | Reuse Myster's serializer rather than a second object serialization system. |
-| [MysterDataInputStream](../../src/main/java/com/myster/net/stream/client/MysterDataInputStream.java) / [MysterDataOutputStream](../../src/main/java/com/myster/net/stream/client/MysterDataOutputStream.java) | Read/write MessagePak with a four-byte integer length prefix; the reader supports an explicit byte bound. | Existing framing is a candidate for the object stream. |
+| [MysterDataInputStream](../../src/main/java/com/myster/net/stream/client/MysterDataInputStream.java) / [MysterDataOutputStream](../../src/main/java/com/myster/net/stream/client/MysterDataOutputStream.java) | Read/write MessagePak with a four-byte integer length prefix; the reader supports an explicit byte bound. | C4 selects this wire framing; async transport needs an incremental decoder rather than the blocking stream reader. |
 | [MysterSocketFactory](../../src/main/java/com/myster/net/stream/client/MysterSocketFactory.java) / [ConnectionContext](../../src/main/java/com/myster/net/server/ConnectionContext.java) | The client factory uses STLS/TLS; the server context carries a caller CID when a TLS peer certificate was obtained. | Ground participant identity in the connection, with explicit handling for missing identity. |
+| [AsyncDatagramSocket](../../src/main/java/com/general/net/AsyncDatagramSocket.java) | A selector loop receives packets, hands callbacks to an invoker, and sends from a concurrent queue whose producers call `selector.wakeup()`. | Existing model for separating I/O ownership from handler work and outbound submission. |
+| [Operator](../../src/main/java/com/myster/net/server/Operator.java) / [TLSSocket](../../src/main/java/com/myster/net/TLSSocket.java) | Accepts ordinary sockets and upgrades them to blocking `SSLSocket` input/output streams. | A shared selectable TCP/TLS loop requires transport integration; existing encrypted streams cannot simply be registered with a selector. |
 | [Resource links](Myster%20Resource%20Links.md) | Existing server/type/file destinations. | Reuse server URLs; room/message/conversation destinations need design. |
 
 See also [codebase structure](../codebase-structure.md). Legacy peer messaging in
@@ -149,8 +169,8 @@ The control list is an initial list, not a frozen registry. Exact wire names or
 numeric codes are undecided. A command's subtype and an event's subtype are
 separate from the top-level object type.
 
-**Author framing proposal, [D-005](chat-decisions.md#d-005--draft-envelope-framing-and-correlation-rules):**
-reuse `writeMessagePack` / `readMessagePack(maxBytes)`:
+**Framing selected from C4, [D-005](chat-decisions.md#d-005--draft-envelope-framing-and-correlation-rules):**
+reuse the wire format of `writeMessagePack` / `readMessagePack(maxBytes)`:
 
 ```text
 [4-byte big-endian encoded byte length][one MessagePak map]
@@ -160,7 +180,23 @@ reuse `writeMessagePack` / `readMessagePack(maxBytes)`:
 
 TCP is a byte stream; a socket read is not an object boundary. Each direction
 needs one frame decoder and serialized whole-frame writes so independent
-senders cannot interleave bytes. Choose an explicit chat frame bound before
+senders cannot interleave bytes. The length counts only the encoded payload,
+excluding the four-byte prefix. Each session's incremental decoder has two states:
+
+1. **Length:** accumulate exactly four bytes, then decode the big-endian integer
+   and validate it against the frame bound before allocating payload storage.
+2. **Payload:** accumulate exactly that many bytes, then hand the complete frame
+   to MessagePak decoding/dispatch and return to the length state. Any remaining
+   bytes in the same input buffer can start or complete subsequent frames.
+
+An incomplete prefix or payload stays buffered while the I/O loop services other
+connections; it never waits synchronously for that frame to finish. The length
+is a byte count, not a delimiter to scan for within the payload. On EOF, a partial
+prefix/payload is truncated input, not an object to dispatch. With TLS, feed this
+decoder the decrypted application bytes; TLS record boundaries are independent
+of MessagePak frame boundaries.
+
+Choose an explicit chat frame bound before
 implementation; do not inherit the general reader's default as a product limit.
 Encoded text uses UTF-8 under REQ-021; the persistent text format must also
 preserve UTF-8 when storage is designed.
@@ -239,11 +275,12 @@ event subtypes, not commitments to implement every feature. A user-facing ping
 is distinct from a transport liveness ping. Actual presence scope and any media
 signaling belong to their feature designs.
 
-For persistent text, a useful proposed distinction is a send-message **command**
-returning acceptance/failure and a new-message **event** announcing an accepted
-message. The concrete subtype names, recipients/subscriptions, event ordering,
-and duplicate/reconnect reconciliation are undecided. Events do not by themselves
-guarantee durable delivery or replace hosted history.
+C2 makes this concrete: a `sendTextMessage` **command** can cause a new-text
+**event** to be sent to the target conversation's subscribers. See §4.7 for the
+flow. The command's correlated reply is separate from that notification. Exact
+wire schemas, subscription operations, event ordering, and duplicate/reconnect
+reconciliation remain undecided. Events do not by themselves guarantee durable
+delivery or replace hosted history.
 
 ### 4.5 Protocol controls
 
@@ -257,6 +294,175 @@ after entering section `6000`, controls are MessagePak objects on that session.
 Session version/capability negotiation, unknown object/subtype policy, required
 field validation, error responses, and limits also remain open. The illustrative
 JSON above represents maps for review; the wire representation is MessagePack.
+
+### 4.6 Async server core and handler context
+
+**Selected direction from C2; [D-007](chat-decisions.md#d-007--async-dispatch-and-handler-context):**
+the server core reads complete MessagePak objects from the chat connection and
+dispatches them through a registry with one handler for each supported top-level
+object type. The command handler has a second registry with one handler for each
+supported command subtype. Handlers receive a context through which they interact
+with the rest of the server.
+
+```mermaid
+flowchart TD
+    TCP[Chat TCP connection] --> Decode[Read and decode one complete MessagePak]
+    Decode --> Dispatch[Dispatch by object type]
+    Dispatch --> Controls[Ping, response, disconnect handlers]
+    Dispatch --> Command[Command handler]
+    Dispatch --> Event[Event handler]
+    Command --> Kind{Reply?}
+    Kind -->|Yes| Pending[Complete matching pending request]
+    Kind -->|No| Subtype[Dispatch by command subtype]
+    Subtype --> Send[sendTextMessage handler]
+    Subtype --> Other[Other command handlers]
+    Send --> Services[Server services through handler context]
+    Other --> Services
+```
+
+The receive path handles framing and decoding; the dispatcher selects handlers;
+command handlers implement operations using server services. Handler work must
+not hold up reception while waiting for storage, another command's reply, or an
+outbound subscriber. C3 refines this direction to a shared I/O thread across chat
+connections, with handler execution separated from that thread; see §4.8.
+The handler executor and future API remain implementation choices to settle
+with the lifecycle and queue contracts.
+
+The command object handler first distinguishes replies from requests. Replies
+complete the session's pending requests; they do not invoke a command as a fresh
+operation. Requests route to the command-subtype handler. An event handler can
+similarly delegate by event subtype. Every supported control type has its own
+handler; unsupported types follow the still-open unknown-type policy.
+
+Proposed context capabilities, to turn C2's server-integration context into a
+bounded contract:
+
+| Capability | Purpose |
+|---|---|
+| Session and participant identity | Identify the caller and originating session using the connection's trusted identity. |
+| Request/reply and outbound object submission | Send a correlated result, initiate a server command, or enqueue an event through session-owned output. |
+| Conversation/message services | Resolve conversations and perform host-side reads/mutations through the domain service boundary. |
+| Subscription/event publication service | Publish a conversation event to its subscribed sessions without a command handler walking raw sockets. |
+| Session lifecycle/cancellation | Detect closure and release work/subscriptions associated with that session. |
+
+This chat-handler context is conceptually distinct from the existing
+`ConnectionContext` used to enter a section. It can be constructed from that
+context plus chat services; no new Java API name or method signatures are fixed.
+Per-request subtype/ID metadata accompanies request handling so asynchronous
+completion replies to the originating exchange. Shared services remain host-owned;
+per-session state remains session-owned. The receive loop hands off ownership of
+each decoded object and must not mutate it while a handler uses it.
+
+Outbound replies, controls, and events go through each recipient session's
+serialized writer. Proposed bounded work/output queues keep slow handlers or
+recipients from consuming unbounded memory. Queue sizes, overload policy,
+per-conversation mutation ordering, and isolation of handler failures remain
+explicit design tasks; async dispatch alone does not define them.
+
+### 4.7 Conversation subscriptions and text publication
+
+**Selected direction from C2; [D-008](chat-decisions.md#d-008--conversation-subscriptions-and-text-events):**
+conversation subscriptions determine the live recipients of a new-text event.
+The `sendTextMessage` handler uses its context to interact with host conversation
+services and publish that event to people subscribed to the target conversation.
+
+The following is a proposed detailed flow around that selected direction;
+`sendTextMessage` is the maintainer's example name, not a frozen wire schema:
+
+1. The core decodes a command object; the command handler routes its request to
+   the `sendTextMessage` handler using the command subtype.
+2. The handler uses its context to identify the caller, resolve the conversation,
+   and validate the content and operation. Any implemented access restrictions
+   apply here; public-room MVP does not require the optional privilege system.
+3. The conversation service accepts and persists the message with its host-side
+   identity and authorship. Persistence before success/publication is an author
+   proposal so clients are not told an uncommitted message is accepted.
+4. The handler publishes the accepted message through the context's subscription
+   service, which enqueues a new-text event for each eligible subscribed session.
+   The sender also receives the event if its session is subscribed.
+5. The handler completes the initiating command with a correlated result. Failure
+   to accept/store the message produces an error reply and no new-text event.
+
+Command success means host acceptance, not acknowledgment from every subscriber.
+Publishing must not wait for all recipients to read their sockets. The result
+and the sender's notification may arrive in either order; the exact event schema
+and the client's matching/deduplication contract still need design. Disconnect
+after acceptance can still leave the sender uncertain about its command result.
+
+Propose a host subscription service mapping conversation identities to active
+chat sessions. Subscription is distinct from the per-CID read state, optional
+room permissions, and joining live media. Being subscribed does not itself mark
+messages read or make a participant a live-media member. Remove session-scoped
+subscriptions on disconnect; reconnect must establish subscriptions again and
+reconcile history. Subscription commands, initial history/live handoff, permission
+revocation when controls exist, and slow-recipient recovery remain open contracts.
+
+### 4.8 Shared TCP I/O loop
+
+**Selected direction from C3; [D-009](chat-decisions.md#d-009--shared-server-io-loop):**
+one server I/O thread waits for activity across the chat TCP connections. Handlers
+submit replies, commands, and events through their context; submission queues
+output for the recipient session and wakes the I/O thread. Handlers do not read
+or write socket streams directly. This is I/O ownership, not a limit of one thread
+for all server work.
+
+The existing `AsyncDatagramSocket` demonstrates this split: its selector loop
+owns channel I/O, an invoker runs receive callbacks, and `sendPacket` enqueues
+output before waking the selector. TCP adds independent receive and send state
+for every connection because bytes can arrive in fragments and sends can complete
+partially. A ready socket does not imply a complete MessagePak is available.
+
+Proposed Java mechanism, extending that pattern:
+
+1. Register non-blocking socket channels with a shared selector. Each session owns
+   its frame-assembly state, outbound frame queue, and current write position;
+   the I/O thread owns changes to channel registration and transport state.
+2. On readable activity, consume available bytes within a per-turn work budget.
+   Retain incomplete length prefixes/payloads and extract complete bounded frames.
+   Hand complete frames to decoding/dispatch away from the I/O thread, preserving
+   their per-session receive order without waiting for command completion.
+3. Handler context accepts bounded outbound work without waiting for a recipient
+   to read. Encode objects away from the I/O thread and enqueue owned, complete
+   frames in the recipient's send order, then call `selector.wakeup()`. Queue
+   acceptance means local submission, not remote delivery or command success.
+4. The loop processes queued submissions and attempts non-blocking writes.
+   Retain each frame's unsent suffix and resume on write readiness; never
+   interleave frames. Enable write interest while transport bytes remain pending,
+   including TLS handshake/close output, and remove it when no write is needed.
+5. Process queued work before sleeping again. Bound work per connection/turn and
+   memory for receive, dispatch, and output so an active or slow peer cannot
+   monopolize the loop or grow queues indefinitely. CHAT-00 plans transport bounds,
+   overload policy and worker dispatch; CHAT-01 defines chat-specific frame/work
+   limits and handler scheduling on those contracts.
+
+The I/O thread must not perform blocking stream reads/writes, storage operations,
+waits for replies, or arbitrary handler/completion callbacks. Session termination
+must coordinate channel removal with pending-request failure, subscription cleanup,
+and cancellation of associated work through the session owner.
+
+**TLS integration constraint:** current `Operator`/`ConnectionRunnable` and
+`TLSSocket` use blocking sockets/streams through section entry and TLS negotiation.
+The shared loop cannot take over those encrypted streams merely by registering
+them. A credible standard-Java route is a selectable channel transport using
+[`SSLEngine`](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/javax/net/ssl/SSLEngine.html)
+for TLS, with per-session encrypted/plain buffers, handshake state, and delegated
+tasks kept off the I/O thread when they can block. This is an author proposal,
+not an implemented adapter. It must own the connection before TLS negotiation;
+there is no proposed conversion of an established `SSLSocket` TLS session.
+
+C5 makes this a separately planned transport prerequisite, CHAT-00:
+[channel-based server transport and TLS handoff](../plans/server-channel-transport.md).
+The plan preserves blocking handlers through a server-specific `MysterSocket`
+facade, uses channel/engine TLS from negotiation onward, and transfers explicitly
+async sections to the shared I/O owner. Blocking engine-backed connections can
+remain physically blocking until that handoff; starting TLS does not require
+starting in non-blocking mode. This is a planned mechanism, not verified behavior.
+
+CHAT-00 owns listener/STLS/section integration, identity, throttling, existing
+encrypted operations, transfer lifecycle and admission. CHAT-01 consumes its
+implemented byte/session contracts and adds chat framing/dispatch. This separates
+the broad shared-server regression surface from chat protocol work without
+requiring all existing section handlers to become async.
 
 ## 5. Remaining architecture and design boundaries
 
@@ -272,13 +478,15 @@ chat handler needs an explicit missing-identity policy; normal authorship,
 own-message mutation, and per-CID read state depend on a trustworthy identity
 even before optional privileges exist.
 
-Each endpoint needs a session owner for socket lifetime, a receive loop, serialized
-frame output, command dispatch/pending replies, and event dispatch. Network I/O
-and command work run away from Swing's EDT; UI updates marshal to it. Queue bounds,
-backpressure, worker ownership, cancellation, shutdown cleanup, and stale-session
-UI results still need design. A disconnect must release pending callers and
-session resources. Reconnect needs reconciliation rather than blindly replaying
-pending mutations whose result may have been lost.
+The async server core, handler registries, and handler context are selected in
+§4.6; §4.7 adds subscription-based event publication and §4.8 selects the shared
+server I/O loop. Each endpoint still needs a session owner for socket lifetime,
+receive/output, and pending requests.
+Network I/O and command work run away from Swing's EDT; UI updates marshal to it.
+Queue bounds, backpressure, worker ownership, cancellation, shutdown cleanup,
+and stale-session UI results still need design. A disconnect must release pending
+callers, session subscriptions, and resources. Reconnect needs reconciliation
+rather than blindly replaying pending mutations whose result may have been lost.
 
 ### 5.2 Hosted domain and persistence
 
@@ -287,7 +495,9 @@ one-level reply ownership, persistent history, and mutation ordering. Author har
 deletion must remove actual content/images while preserving reply structure;
 optional moderator removal retains hidden content. Define storage, transactions,
 image ownership/cleanup, restart behavior, and migrations together. No database
-or storage format is selected in this draft.
+or storage format is selected in this draft. The proposed persistence-before-event
+rule in §4.7 needs a concrete storage/publication failure contract; async command
+execution does not itself supply atomic mutation ordering or durable event replay.
 
 ### 5.3 Content and desktop UI
 
@@ -356,7 +566,7 @@ requirements retain their separate authoritative rows in the companion.
 | [REQ-047 — Moderator message removal](../requirements/chat.md#31-identity-access-and-administration) | Should — Explicit; U3 | [Optional scope / exclusions](#56-optional-features-and-exclusions) | Needs decision |
 | [REQ-048 — Chat kicks and bans](../requirements/chat.md#31-identity-access-and-administration) | Should — Proposed priority; U3 | [Optional scope / exclusions](#56-optional-features-and-exclusions) | Needs decision |
 | [REQ-074 — Additional server administrators](../requirements/chat.md#31-identity-access-and-administration) | Could — Explicit, distant; U3 | [Optional scope / exclusions](#56-optional-features-and-exclusions) | Needs decision |
-| [REQ-010 — Hosted room conversations](../requirements/chat.md#32-rooms-persistence-private-conversations-and-threads) | Must — Proposed; U9 removes access-control prerequisite | [Hosted domain — open](#52-hosted-domain-and-persistence) | Gap |
+| [REQ-010 — Hosted room conversations](../requirements/chat.md#32-rooms-persistence-private-conversations-and-threads) | Must — Proposed; U9 removes access-control prerequisite | [Async dispatch](#46-async-server-core-and-handler-context), [text publication](#47-conversation-subscriptions-and-text-publication), [hosted domain — open](#52-hosted-domain-and-persistence) | Gap |
 | [REQ-011 — Independent chat hierarchy](../requirements/chat.md#32-rooms-persistence-private-conversations-and-threads) | Must — Explicit; U3 | [Hosted domain — open](#52-hosted-domain-and-persistence) | Gap |
 | [REQ-012 — Persistent history, no automatic purge initially](../requirements/chat.md#32-rooms-persistence-private-conversations-and-threads) | Must — Explicit; U3 | [Hosted domain — open](#52-hosted-domain-and-persistence) | Gap |
 | [REQ-031 — Asynchronous text independent of live presence](../requirements/chat.md#32-rooms-persistence-private-conversations-and-threads) | Must — Explicit | [Independent text scope; domain/session design incomplete](#2-scope-and-intended-experience) | Gap |
@@ -410,18 +620,32 @@ requirements retain their separate authoritative rows in the companion.
 
 | Item | Impact | Next resolution / owner |
 |---|---|---|
-| D-005 framing/envelope proposal | Shared wire contract; bounds affect image transfer and memory use. | Protocol foundation: settle key/type registry, limits, ID range, error and late-reply policy. |
+| D-005 envelope, correlation, and limits | C4 selects existing length-prefix framing; remaining schemas/bounds affect interoperability, image transfer, and memory use. | Protocol foundation: settle key/type registry, limits, ID range, error and late-reply policy. |
 | D-006 identity/session proposal | Authorship, mutations, read-state ownership, resource lifetime. | Protocol foundation: specify peer/host verification, missing-identity behavior, queue/worker ownership, shutdown. |
+| D-007/008 execution and subscription details | Handler concurrency, server-service boundaries, and live recipient selection. | Protocol/domain foundations: specify context API, overload/failure isolation, subscription operations/lifecycle, and mutation/publication consistency. Selected handler and subscription architecture remains fixed. |
+| D-009 selectable TCP/TLS integration | The target shared I/O loop cannot directly reuse current blocking encrypted streams; most existing server traffic uses that shared path. | CHAT-00's [transport plan](../plans/server-channel-transport.md) preserves blocking handlers, plans engine/channel handoff and owns compatibility validation. CHAT-01 consumes the verified result; transport implementation remains outstanding. |
 | Session establishment/versioning | Compatibility and when normal operations may begin. | Protocol foundation: define handshake and unsupported-version/type behavior. |
 | Ping/disconnect contracts | Idle connection behavior and clean termination. | Protocol foundation: define matching, deadlines, and close behavior against existing socket timeouts. |
-| Command/event catalog and recovery | Correct history/live handoff and uncertain writes after connection loss. | Hosted conversation design: specify schemas, persistence acknowledgments, subscriptions, reconnect and deduplication. |
+| Command/event catalog and recovery | Correct history/live handoff and uncertain writes after connection loss. | Hosted conversation design: specify schemas, persistence acknowledgments, subscription establishment, reconnect and deduplication around §4.7's selected publication model. |
 | Requirements A-006–008 and proposed priorities | Read semantics, current-host navigation, optional notifications. | Carry forward explicitly; resolve implications while designing the affected flows. No assumption is user approval. |
 
 Planned protocol validation includes multiple outstanding requests, out-of-order
 replies, simultaneous requests with equal IDs from both endpoints, events/controls
 interleaved with RPC, fragmented/coalesced TCP reads, concurrent senders, malformed
 or oversized maps, rejected section entry, and connection loss with pending work.
+Split the four-byte length across reads, and supply multiple complete frames plus
+part of the next frame in one input buffer; verify exact payload boundaries and
+reject negative/oversized lengths before payload allocation.
 Check idle liveness and disposal against existing TLS/socket read timeouts.
+Check outbound submission waking an otherwise idle loop, partial writes resuming
+without interleaved frames or write-ready spinning, fairness between connections,
+and bounded overload behavior. Exercise STLS/TLS negotiation and section handoff
+without competing readers, preserving identity, throttling, and legacy sections.
+Validate routing through both handler registries, reply routing without command
+re-execution, and continued reception while a handler is waiting. Text publication
+checks must cover multiple subscribers, a non-subscriber, a subscribed sender,
+failed message acceptance producing no event, a slow recipient, and subscription
+cleanup on disconnect. Check applicable access restrictions when introduced.
 These are future acceptance scenarios, not tests run for this documentation change.
 
 Epic validation must additionally cover all Must outcomes in the requirements:
@@ -433,19 +657,22 @@ test or successful HTML demo cannot establish them.
 
 ## 8. Candidate delivery areas
 
-Project boundaries are intentionally tentative until the remaining architecture
+Chat project boundaries are intentionally tentative until the remaining architecture
 is designed. These areas are dependency hints, not a mapping of priorities to phases.
-No plan or implementation-summary paths below exist yet.
+CHAT-00 has a transport-only plan following C5; its summary and all chat project
+plans/summaries remain proposed paths.
 
 | Candidate | Intended outcome and boundary | Dependencies / unresolved acceptance | Proposed artifact pair |
 |---|---|---|---|
-| CHAT-01 `chat-protocol` | Section `6000`, framed session, controls, bidirectional command/reply and event dispatch. | Settle §7 shared contracts and identity/lifetime behavior; validate protocol scenarios. | `docs/plans/chat-protocol.md` / `docs/impl_summary/chat-protocol.md` |
-| CHAT-02 `chat-hosted-conversations` | Durable rooms, hierarchy, messages, one-level replies, authorship and mutations. | CHAT-01; storage, command catalog, image/deletion boundaries and recovery need design. | `docs/plans/chat-hosted-conversations.md` / `docs/impl_summary/chat-hosted-conversations.md` |
+| CHAT-00 `server-channel-transport` | Shared incoming channel/TLS transport retaining blocking MysterSocket handlers, explicit async section handoff and a generic byte/session service. | Plan written for review; validate existing encrypted operations, transport progress and lifecycle before downstream use. No chat commands or public section registration. | [Plan](../plans/server-channel-transport.md) / proposed `docs/impl_summary/server-channel-transport.md` |
+| CHAT-01 `chat-protocol` | Section `6000`, framed async chat session, object/command handler registries, handler context, controls, bidirectional command/reply and event dispatch using CHAT-00's transport. | CHAT-00's verified byte/session contracts; settle §7 chat schemas and identity/lifetime behavior, context boundary and protocol scenarios. | `docs/plans/chat-protocol.md` / `docs/impl_summary/chat-protocol.md` |
+| CHAT-02 `chat-hosted-conversations` | Durable rooms, hierarchy, messages, one-level replies, authorship and mutations; conversation subscriptions and send-text event publication. | CHAT-01; storage, command/subscription schemas, image/deletion boundaries, mutation/publication consistency and recovery need design. | `docs/plans/chat-hosted-conversations.md` / `docs/impl_summary/chat-hosted-conversations.md` |
 | CHAT-03 `chat-desktop-content` | Native conversation navigation, composition, hosted images and titled links. | CHAT-02; editor/content/transfer contracts and room URLs need design. | `docs/plans/chat-desktop-content.md` / `docs/impl_summary/chat-desktop-content.md` |
 | CHAT-04 `chat-history-unread-search` | Hosted read state, resume context, next unread and conversation search. | CHAT-02/03; read semantics, paging/live handoff and search contracts need design. | `docs/plans/chat-history-unread-search.md` / `docs/impl_summary/chat-history-unread-search.md` |
 
-All candidates remain unimplemented and not ready for bounded planning. Optional
-features need explicit design/disposition before the final project breakdown;
+All candidates remain unimplemented. CHAT-00 is independently planned; chat candidates
+are not yet ready for bounded planning. Optional features need explicit
+design/disposition before the final chat project breakdown;
 they are not assigned to an automatic “later phase.”
 
 ## 9. Scope review and convergence status
@@ -455,9 +682,12 @@ of the end-to-end architecture remains undesigned. A formal combined scope and
 convergence review will follow when those elements have credible mechanisms.
 Initial scope/dependency observations:
 
-- Reusing stream dispatch, TLS, and MessagePak avoids a parallel connection and
-  serialization stack. Shared asynchronous dispatch is justified by C1; a generic
-  integrations/plugin framework is not needed.
+- Preserve existing section/TLS wire conventions and MessagePak serialization.
+  C1/C2 select async dispatch and handler registries; C3 adds shared I/O ownership
+  using the UDP pattern. The selectable TLS transport is new integration work,
+  with its blocking compatibility/migration boundary planned under D-009 and
+  CHAT-00 following C5; implementation evidence is still needed. Handler context and
+  conversation subscriptions do not require a general integrations/plugin framework.
 - Working text must not depend on Should roles/private chat, Could cross-host
   chat, or companion live-media delivery. No such new dependency is introduced.
 - Identifier choice affects later UUID/direct-link work (REQ-036/077), and content
@@ -473,15 +703,21 @@ Current report:
 
 - **Resolved architectural decisions:** D-001 TCP section `6000`; D-002 Myster
   MessagePak maps; D-003 asynchronous bidirectional commands with reply Boolean
-  and correlation number; D-004 typed one-way events.
-- **Unresolved decisions that block implementation:** D-005/006 and §7 contracts
-  prevent a bounded protocol implementation plan; §5 domain/content/history/link
+  and correlation number; D-004 typed one-way events; D-005's existing four-byte
+  length-prefix framing; D-007 async object/command
+  handler dispatch with server context; D-008 conversation subscriptions for
+  send-text notifications; D-009 shared server I/O thread and queued outbound sends.
+- **Unresolved decisions that block implementation:** D-005/006 and §7 chat
+  contracts prevent a bounded chat-protocol implementation plan. D-009 transport
+  integration is independently planned in CHAT-00 and must be implemented/verified;
+  §5 domain/content/history/link
   gaps prevent whole-epic convergence. These are design tasks, not newly discovered
   product-intent blockers requiring the requirements to be reopened.
 - **Assumptions needing validation:** requirements A-006–008 remain explicit;
-  CHAT-01 must validate long-lived section ownership/TLS timeout behavior and the
-  proposed framing/dispatch mechanism before relying on them. Failure requires
-  revising session mechanics. §5.4 must resolve read semantics before CHAT-04.
+  CHAT-00 must validate blocking compatibility, ownership, TLS timeout behavior
+  and selectable TLS integration. CHAT-01 must validate its long-lived chat
+  session and framing/dispatch contracts before relying on them. Failure
+  requires revising session mechanics. §5.4 must resolve read semantics before CHAT-04.
 - **Must Haves not fully satisfied:** all Must rows currently marked `Gap` in §6
   need complete design coverage; the protocol foundation alone does not cover
   the hosted-chat requirements. No Must is waived or demoted.
@@ -489,7 +725,8 @@ Current report:
   deferral is decided. Optional designs remain open under §5.6; imported live-media
   work stays in its own epic and must retain the same-room boundary.
 
-**Outcome: Exploring, not converged.** Next, refine the protocol contracts and
-develop the hosted conversation model. CHAT-01 is a candidate first project,
-not yet ready for an implementation plan. This draft deliberately leaves room
+**Outcome: Exploring, not converged.** Next, refine the handler context, execution
+and subscription contracts alongside the hosted conversation model and remaining
+protocol details. CHAT-00 now has a separate refactoring plan; CHAT-01 remains
+a candidate chat project, not yet ready for an implementation plan. This draft leaves room
 for further design input rather than presenting unresolved details as settled.

@@ -5,10 +5,11 @@
 **Started:** 22 November 2026
 
 `Resolved` records a selected design direction, not implemented behavior or
-approval of the whole epic. C1 is the maintainer's protocol description recorded
-in [design §1](chat.md#1-purpose-and-sources). Proposed refinements remain
-separate from C1. Requirement links identify affected outcomes; they do not
-claim that selecting a transport fully covers those outcomes.
+approval of the whole epic. C1–C5 are the maintainer's protocol, server-core,
+shared-I/O, framing, and transport-refactor inputs recorded in
+[design §1](chat.md#1-purpose-and-sources).
+Proposed refinements remain separate from those inputs. Requirement links identify
+affected outcomes; they do not claim that selecting a transport fully covers them.
 
 ## D-001 — TCP chat section
 
@@ -79,26 +80,36 @@ liveness ping/response and disconnect controls distinct from application events.
 An alternative is to model every notification as a command requiring a reply;
 that would erase C1's explicit notification distinction. New-message, person-ping,
 call-invitation, and presence examples are possible subtypes, not scope additions.
-Actual subscriptions, recipients, replay, and reconciliation remain to be designed.
+The subsequent C2 clarification selects conversation subscriptions as the live
+recipient model for text events (D-008). Subscription operations, replay, and
+reconciliation remain to be designed.
 
 ## D-005 — Draft envelope, framing, and correlation rules
 
-**Status:** Proposed.\
-**Basis:** Author proposal grounded in the existing framed MessagePak stream
-methods and the semantics selected by D-002/003; not maintainer-approved fields.\
+**Status:** Proposed overall; length-prefix framing resolved from C4.\
+**Basis:** C4 selects the existing framed MessagePak wire format. Envelope fields,
+limits, and detailed correlation rules remain author proposals grounded in the
+stream methods and D-002/003; they are not maintainer-approved fields.\
 **Affected requirements:** REQ-010/021; shared engineering contract for all chat RPC/events.
 
-Propose existing four-byte big-endian length-prefixed MessagePak frames with an
-explicit chat bound. Proposed keys are `type`, `commandType` or `eventType`,
+Reuse existing four-byte big-endian length-prefixed MessagePak frames. The integer
+counts the encoded payload bytes only. Accumulate a complete prefix, validate the
+length before payload allocation, then accumulate exactly the indicated payload;
+retain partial input and process any following frames independently. TLS supplies
+decrypted application bytes to this decoder, without imposing matching TLS-record
+boundaries. The explicit chat frame bound remains to be selected.
+
+Proposed keys are `type`, `commandType` or `eventType`,
 `reply`, `id`, and `payload` as applicable. Each endpoint independently allocates
 its outgoing request numbers and resolves replies only through its own pending
 table. Numbers are not reused within a session, even after a timeout. Equal
 numbers on opposite endpoints are safe because request and reply routing differ.
 
-Alternatives: unframed incremental MessagePack; numeric rather than string type
-identifiers; flat subtype fields rather than a nested payload; globally partitioned
-ID spaces or an explicit initiator field. Existing framing and local pending
-tables offer a simple fit with C1, but the exact schema is not frozen.
+Unframed incremental MessagePack was an alternative to length-prefix framing;
+C4 selects reuse of the existing format. Remaining alternatives include numeric
+rather than string type identifiers, flat subtype fields rather than a nested
+payload, and globally partitioned ID spaces or an explicit initiator field.
+Local pending tables offer a simple fit with C1, but the exact schema is not frozen.
 
 Before resolution, select numeric range, type/key registry, frame/queue limits,
 result/error schema, malformed/unknown message handling, and duplicate/late-reply
@@ -120,6 +131,10 @@ checked against the expected target when known, and one session owner for receiv
 serialized writes, pending requests, event dispatch, and disposal. Keep blocking
 network/command work off the Swing EDT. End the dedicated connection on session
 termination so the outer section dispatcher cannot race a lingering chat reader.
+The server's async dispatch and handler-context direction is now selected by
+C2 under D-007, and C3 selects shared server I/O ownership under D-009. That does
+not resolve the remaining identity/lifecycle proposals here or the TCP/TLS
+transport integration.
 
 Alternatives include self-asserted identity in chat payloads, anonymous chat, or
 opening a new connection per operation. Those do not supply the requested
@@ -131,3 +146,94 @@ before CHAT-01 planning. The existing identity path is evidence for feasibility,
 not a complete implementation or compatibility test. Later access controls must
 apply across domain operations; a protocol identity must not imply file grants
 or optional chat-admin privileges.
+
+## D-007 — Async dispatch and handler context
+
+**Status:** Resolved as the target architecture; execution/API details remain open.\
+**Basis:** C2 selects an async core dispatching complete MessagePak objects to
+object-type handlers, command-subtype handlers, and a context for server interaction.\
+**Affected requirements:** REQ-010; shared execution foundation for conversation,
+history, mutation, and read-state operations under REQ-012/018/027/053/071.
+
+The server core decodes complete objects and dispatches by top-level type. Each
+supported type has a handler. The command handler routes requests through a
+command-subtype registry and resolves replies through the session's pending table.
+Handlers receive context providing access to the originating session and server
+services. Reception continues while handlers wait for asynchronous work.
+
+Alternatives include one large handler switching over all operations, or doing
+each operation synchronously in the receive loop. C2 selects separate handlers
+and an async core. C3 subsequently selects shared server I/O ownership in D-009;
+the handler executor and future API remain open.
+
+Consequences: CHAT-01 owns dispatch, request metadata, and context/session contracts;
+CHAT-02 supplies hosted conversation services and command implementations. Proposed
+context capabilities are in [design §4.6](chat.md#46-async-server-core-and-handler-context).
+Worker/queue bounds, handler failure isolation, ordering of concurrent mutations,
+and exact interfaces remain open. The existing section-entry `ConnectionContext`
+is an input to constructing chat context, not evidence those APIs already exist.
+
+## D-008 — Conversation subscriptions and text events
+
+**Status:** Resolved for the publication model; detailed subscription/consistency
+contracts remain open.\
+**Basis:** C2's `sendTextMessage` example publishes a new-text event to people
+subscribed to messages from that conversation.\
+**Affected requirements:** REQ-010/012; REQ-031 keeps text independent from live
+media, and REQ-053 keeps subscription distinct from read state. Applicable optional
+access restrictions remain REQ-004–007.
+
+Route new-text notifications through the target conversation's subscriptions.
+The command handler uses server services through its context to accept the message
+and publish an event; the command's correlated result is a separate exchange.
+This selects subscribed recipients rather than broadcasting every message to
+every connected participant or requiring clients to poll for every new message.
+
+Author proposals in [design §4.7](chat.md#47-conversation-subscriptions-and-text-publication)
+make subscriptions session-scoped, include a subscribed sender, and persist accepted
+messages before success/publication. None of those refinements is an additional
+user confirmation. No subscriber acknowledgment is required by the event model.
+
+Consequences: CHAT-02 needs a subscription service and command/event schemas
+alongside the message service; CHAT-01 provides outbound submission per session.
+Define subscribe/unsubscribe, eligibility/revocation, history/live handoff, slow
+recipient handling, publication failure, and reconnect reconciliation before
+claiming complete coverage. Subscriptions neither mark content read nor imply
+live-media participation or a new configurable permission prerequisite.
+
+## D-009 — Shared server I/O loop
+
+**Status:** Resolved as the target I/O model; TCP/TLS integration remains open.\
+**Basis:** C3 proposes one thread waiting across connected TCP streams, with
+handler-context outbound submission waking it to send, following Myster's UDP
+pattern. Repository evidence confirms that pattern in `AsyncDatagramSocket`.\
+**Affected requirements:** REQ-010; shared execution foundation for the asynchronous
+commands/events under D-003/004 and the handler/subscription model under D-007/008.
+
+One server I/O thread services the chat connections. Keep handlers off that
+thread and route their output through recipient-session queues and an I/O wakeup.
+Each connection needs independent incremental framing and partial-write state;
+only its I/O owner touches the transport. The selected model does not make all
+server work single-threaded or require commands to complete in receive order.
+
+An alternative is a virtual-thread reader and queued writer per connection,
+retaining the current blocking TLS streams and the same handler/context model.
+That is a credible async application design, but it does not implement C3's
+shared I/O thread. A selector loop is the proposed mechanism for the selected
+direction; exact executor/queue APIs are local implementation choices.
+
+Consequences: C5 requests a separate shared-server refactor because existing
+handlers are blocking and most incoming traffic encrypted. CHAT-00's
+[transport plan](../plans/server-channel-transport.md) now owns selectable TCP/TLS,
+listener/STLS/section ownership, identity/throttling integration, and admission.
+Current `TLSSocket` wraps blocking `SSLSocket` streams; it cannot simply be added
+to the selector. The author proposes a channel/`SSLEngine` transport owning TLS
+from negotiation onward in [design §4.8](chat.md#48-shared-tcp-io-loop), exposing
+blocking `MysterSocket` streams to legacy sections. It can start with blocking
+channel I/O and later transfer that connection, engine and buffers to async
+ownership; it does not need to start its TLS handshake in non-blocking mode.
+Bound frames, dispatch, and output; define overload, fairness, and shutdown
+behavior. Validate idle-loop wakeup, partial reads/writes, slow-recipient isolation,
+and existing encrypted-server compatibility in CHAT-00 before CHAT-01 relies on
+its contracts. The transport plan does not establish implementation, whole-epic
+convergence or readiness to implement CHAT-01.

@@ -1,5 +1,7 @@
 # OS thumbnails — Part 5: search-result thumbnails and hover previews
 
+> **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: preserves expected-host identity and existing client timeout behavior while replacing the incoming server transport.
+
 > **Related plan:** [Search for Servers by Name and Description](./server-name-description-search.md) — parallel work: server mode must release replaced file demand and preserve file-only thumbnails and generation guards.
 
 > **Related plan:** [Typed Search-Result Metadata](./typed-search-result-metadata.md) — parallel work: preserves EDT-confined result updates, row identity, and search column decoration.

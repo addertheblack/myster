@@ -1,5 +1,7 @@
 # Dynamic Port Change Support
 
+> **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: replaces socket acceptance while preserving existing connections across operator rotation.
+
 ## Summary
 Enable changing the Myster server port through the preferences UI without requiring an application restart. This involves stopping the existing `Operator`(s) within the `ServerFacade` and creating new ones on the new port.
 

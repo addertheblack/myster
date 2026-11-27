@@ -8,17 +8,12 @@ When adding or substantially changing an authoritative plan, update this index w
 
 | Plan | Abstract |
 |---|---|
+| [Channel-based Server Transport and TLS Handoff](server-channel-transport.md) | Planned shared-server refactor: preserves blocking MysterSocket handlers while adding channel-backed TLS and explicit async section ownership. |
 | [Search for Servers by Name and Description](server-name-description-search.md) | Implemented: per-tab Files/Servers mode using type-scoped top-ten crawling, cached stats for encountered servers and identity-keyed client window activation. |
 | [Typed Search-Result Metadata](typed-search-result-metadata.md) | Exposes protected typed MessagePak views to search columns and removes numeric string round trips from shared handlers. |
 | [Client Window Server Header](client-window-server-header.md) | Adds copyable, borderless server name, explicit address/port, and CID before the existing Refresh and preview controls; CID yields space first. |
 | [Myster Resource Links](myster-resource-links.md) | Adds hierarchical link/v1 URLs that navigate to a server/type or highlight a file by name, reusing one ClientWindow per server without starting downloads. |
 | [Tree MCList Multi-Folder Arrow Keys](tree-mclist-multi-folder-arrows.md) | Makes Right/Left open or close every selected tree folder in one operation while preserving visible selections. |
-| [WebRTC Calling Phase Index](webrtc-video-call.md) | Navigation for five separately planned phases; implement one at a time. |
-| [WebRTC Phase 1: TCP audio feasibility](webrtc-phase-1-native-feasibility.md) | Current plan: TCP audio-only feasibility through the existing Myster listener; camera/video is deferred to phase 4 and UDP is deferred to phase 3. |
-| [WebRTC Phase 2: Datagram socket refactor](webrtc-phase-2-datagram-refactor.md) | Preliminary; refresh after prior phase results before execution. |
-| [WebRTC Phase 3: Shared media transport](webrtc-phase-3-shared-transport.md) | Preliminary; refresh after prior phase results before execution. |
-| [WebRTC Phase 4: Basic calling capability](webrtc-phase-4-basic-calling.md) | Preliminary; refresh after prior phase results before execution. |
-| [WebRTC Phase 5: Target and release validation](webrtc-phase-5-release-validation.md) | Preliminary; refresh after prior phase results before execution. |
 | [Arbitrary Display Scaling](ui-display-scaling.md) | Removes the tree's fixed 2× icon raster buffer and establishes arbitrary Java-reported scaling for all Myster UI work. |
 | [Standard Background Task Submission](promise-execute-conventions.md) | Documents the PromiseFutures.execute SwingWorker replacement and audits duplicate task scheduling. |
 | [OS Thumbnails](os-thumbnails.md) | Adds a platform thumbnail API, bounded memory cache and progressive standalone JPEG preview grid. |

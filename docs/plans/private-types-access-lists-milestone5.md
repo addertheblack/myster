@@ -1,5 +1,7 @@
 # Private Types Access Lists — Milestone 5: Access Enforcement (TCP & UDP)
 
+> **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: preserves connection-derived caller CID and existing private-file checks during the server TLS refactor.
+
 ---
 ## Design (for the owner/reviewer)
 ---

@@ -1,5 +1,7 @@
 # Private Type Join Links and Invitation Redemption
 
+> **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: preserves authenticated invitation redemption over the refactored incoming TLS transport.
+
 > **Related plan:** [Myster resource links](./myster-resource-links.md) — parallel work: adds server/type/name resource routing alongside existing invitation links.
 
 ## 1. Summary

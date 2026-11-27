@@ -76,8 +76,7 @@ interoperability with those products, or their entire feature sets.
   they do not establish a general named privilege-bundle system across Myster.
 
 Later user clarifications supersede earlier wording. U11 separates the two feature
-baselines without changing their existing priorities. Historical voice/transport
-sources H1/H2 are recorded in the [live-media document](voice-video-chat.md#sources-and-authority).
+baselines without changing their existing priorities.
 Existing Myster identity and federation capabilities remain existing context;
 the optional new text-chat outcome is cross-host chat.
 
