@@ -2,6 +2,7 @@ package com.myster.bandwidth;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Objects;
 
 public class ThrottledOutputStream extends OutputStream {
     OutputStream out;
@@ -11,8 +12,7 @@ public class ThrottledOutputStream extends OutputStream {
     }
 
     public void write(int b) throws IOException {
-        while (BandwidthManager.requestBytesOutgoing(1) != 1) {
-        } //spin!
+        BandwidthManager.requestBytesOutgoing(1) ;
 
         out.write(b);
     }
@@ -22,11 +22,10 @@ public class ThrottledOutputStream extends OutputStream {
     }
 
     public void write(byte b[], int off, int len) throws IOException {
-        for (int bytesSent = off, bytesThatCanBeSent; bytesSent < len; bytesSent += bytesThatCanBeSent) {
-            bytesThatCanBeSent = len - bytesSent;
-            out.write(b, off + bytesSent, bytesThatCanBeSent);
-            bytesThatCanBeSent = BandwidthManager.requestBytesOutgoing(len
-                    - bytesSent);
+        Objects.checkFromIndexSize(off, len, b.length);
+        if (len > 0) {
+            out.write(b, off, len);
+            BandwidthManager.requestBytesOutgoing(len);
         }
     }
 

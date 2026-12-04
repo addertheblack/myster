@@ -9,14 +9,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import com.general.thread.BoundedExecutor;
 import com.myster.access.AccessListReader;
 import com.myster.application.MysterGlobals;
 import com.myster.filemanager.FileTypeListManager;
@@ -51,8 +56,10 @@ public class ServerFacade {
     private final ServerPreferences preferences;
     private final DatagramProtocolManager datagramManager;
     private final TransactionManager transactionManager;
-    private final Executor operatorExecutor;
-    private final Executor connectionExecutor;
+    private final ExecutorService operatorExecutor;
+    private final ThreadPoolExecutor connectionExecutor;
+    private final Set<Socket> acceptedConnections = ConcurrentHashMap.newKeySet();
+    private volatile boolean networkingStopped;
     private final Identity identity;
     private final FileTypeListManager fileManager;
     private final AccessListReader accessListReader;
@@ -81,19 +88,14 @@ public class ServerFacade {
         this.accessListReader = accessListReader;
         this.serverDispatcher = serverDispatcher;
         this.operatorExecutor = Executors.newVirtualThreadPerTaskExecutor();
-        this.connectionExecutor = new BoundedExecutor(120, operatorExecutor);
+        this.connectionExecutor = new ThreadPoolExecutor(0, 120, 0, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), Thread.ofVirtual().factory());
+//        connectionExecutor.allowCoreThreadTimeOut(true);
         
         transferQueue = new ServerQueue(preferences);
         
-        Consumer<Socket> socketConsumer =
-                (socket) -> connectionExecutor.execute(new ConnectionRunnable(socket,
-                                                                              identity,
-                                                                              serverDispatcher,
-                                                                              transferQueue,
-                                                                              fileManager,
-                                                                              connectionSections));
         final var operatorList = new ArrayList<Operator>();
-        operatorList.add( new Operator(socketConsumer, preferences.getServerPort(), Optional.empty()));
+        operatorList.add( new Operator(connectionConsumer(connectionSections), preferences.getServerPort(), Optional.empty()));
         
         
         if (preferences.getServerPort() != MysterGlobals.DEFAULT_SERVER_PORT) {
@@ -110,6 +112,58 @@ public class ServerFacade {
         this.operators = operatorList;
     }
 
+
+    private Consumer<Socket> connectionConsumer(Map<Integer, ConnectionSection> sections) {
+        return socket -> {
+            acceptedConnections.add(socket);
+            if (networkingStopped) {
+                closeAcceptedConnection(socket);
+                return;
+            }
+            try {
+                connectionExecutor.execute(new ConnectionRunnable(socket,
+                                                                  identity,
+                                                                  serverDispatcher,
+                                                                  transferQueue,
+                                                                  fileManager,
+                                                                  sections,
+                                                                  () -> acceptedConnections.remove(socket)));
+            } catch (RejectedExecutionException e) {
+                closeAcceptedConnection(socket);
+                if (!networkingStopped) {
+                    throw e;
+                }
+            }
+        };
+    }
+
+    private void closeAcceptedConnection(Socket socket) {
+        if (acceptedConnections.remove(socket)) {
+            try {
+                socket.close();
+            } catch (IOException e) {
+                log.log(Level.FINE, "Could not close accepted connection", e);
+            }
+        }
+    }
+
+    /** Stops stream listeners, interrupts blocking workers and closes accepted connections. */
+    public void shutdownNetworking() {
+        synchronized (this) {
+            if (networkingStopped) {
+                return;
+            }
+            networkingStopped = true;
+            for (Operator operator : operators) {
+                operator.flagToEnd();
+            }
+        }
+        operatorExecutor.shutdownNow();
+        connectionExecutor.shutdownNow();
+        for (Socket socket : acceptedConnections) {
+            closeAcceptedConnection(socket);
+        }
+    }
 
     /**
      * Initializes LAN resource discovery on DEFAULT_SERVER_PORT.
@@ -129,13 +183,7 @@ public class ServerFacade {
                                 preferences::getServerPort,
                                 identity,
                                 accessListReader));
-        Consumer<Socket> serviceDiscoveryPort =
-                (socket) -> connectionExecutor.execute(new ConnectionRunnable(socket,
-                                                                              identity,
-                                                                              serverDispatcher,
-                                                                              transferQueue,
-                                                                              fileManager,
-                                                                              discoverySections));
+        Consumer<Socket> serviceDiscoveryPort = connectionConsumer(discoverySections);
         List<InetAddress> publicLandAddresses = ServerUtils.findMyLanAddress();
         for (InetAddress publicLandAddress : publicLandAddresses) {
             operatorList.add(new Operator(serviceDiscoveryPort,
@@ -200,7 +248,7 @@ public class ServerFacade {
      * the system startup thread.
      */
     public synchronized void startServer() {
-        if (inited) {
+        if (inited && !networkingStopped) {
             inited = false;
 
             for (Operator operator : operators) {
@@ -229,6 +277,10 @@ public class ServerFacade {
      * @param newPort the new port to listen on
      */
     public synchronized void changePort(int oldPort, int newPort) {
+        if (networkingStopped) {
+            return;
+        }
+
         if (oldPort == newPort) {
             log.info("Port unchanged, nothing to do");
             return;
@@ -247,14 +299,7 @@ public class ServerFacade {
         List<Operator> newOperators = new ArrayList<>();
 
         // Main operator on new port with full connection sections
-        Consumer<Socket> socketConsumer =
-                (socket) -> connectionExecutor.execute(new ConnectionRunnable(socket,
-                                                                              identity,
-                                                                              serverDispatcher,
-                                                                              transferQueue,
-                                                                              fileManager,
-                                                                              connectionSections));
-        newOperators.add(new Operator(socketConsumer, newPort, Optional.empty()));
+        newOperators.add(new Operator(connectionConsumer(connectionSections), newPort, Optional.empty()));
 
         // Move main protocols first: otherwise moving off DEFAULT_SERVER_PORT
         // would remove the discovery handlers installed below.

@@ -19,9 +19,9 @@ import java.io.IOException;
 public interface ConnectionSection {
 
     /**
-     * does the IO for this conneciton section. Implementators must assume that
-     * the proper connection has been sent but should not assume that the "is a
-     * good section" byte has been sent... Mostly because it hasn't. see ServerThread.
+     * Runs a blocking section. Sections send their acceptance byte themselves (normally through
+     * {@link com.myster.net.stream.server.ServerStreamHandler}). The dispatcher
+     * resumes section dispatch after this method returns.
      * 
      * @see ConnectionContext for what is sent in the conneciton context.
      * @see com.myster.net.stream.server.ServerStreamHandler for a more high level ConnectionSection object to

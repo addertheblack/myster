@@ -19,7 +19,7 @@ This document captures Myster-specific coding conventions, preferred libraries, 
 - **Test access** — keep minimal visibility and mark methods exposed for unit tests
 - **Unused code** — do not keep methods whose only callers are tests
 - **Preference Panel save semantics** — add = immediate; edit/delete = on save
-- **Naming** — no banner comments; `Utils` suffix for static-only classes
+- **Naming** — reserve `listener` names for callbacks; no banner comments; `Utils` suffix for static-only classes
 - **Fields** — retain object state, not inlineable method references
 - **CID types** — use `MysterTypeCid` or `ServerCid`; never expose raw `Cid128` or CID byte arrays internally
 - **Network addresses** — pass `MysterAddress`; create/resolve addresses off the EDT
@@ -60,6 +60,7 @@ This document captures Myster-specific coding conventions, preferred libraries, 
   - [Visibility Widened for Unit Tests](#visibility-widened-for-unit-tests)
 - [Preference Panels](#preference-panels)
 - [Naming Conventions](#naming-conventions)
+  - [Listener Names](#listener-names)
   - [Fields Represent State](#fields-represent-state)
   - [No Banner Comments](#no-section-divider-banner-comments)
   - [Utils Classes](#utils-classes)
@@ -453,17 +454,27 @@ Before keeping an apparently unused method, check callers with `rg` and decide w
 
 ### Visibility Widened for Unit Tests
 
+Keep nested-class constructors, fields and methods `private` when only the enclosing class
+needs access. Java permits the enclosing class to access private members of its nested classes,
+including static nested classes; this does not require package access.
+
 Methods must have the narrowest visibility their intended use requires. When a method that would
 otherwise be `private` is made accessible for unit tests, its declaration must carry the appropriate
 comment:
 
 - `protected`: `/** Protected for unit tests */`
-- Package access (no visibility modifier): `/** Package protected for unit tests */`
+- Package-private (no visibility modifier): `/** Package protected for unit tests */`
+- `public`: `/** Public for unit tests */`, only when a necessary test seam requires public access.
 
 If the method already has Javadoc, include the exact phrase in that documentation and retain its
 behavioral contract. Apply this to newly introduced methods with the same access rationale as well
 as existing methods whose visibility is widened. The comment records that the broader access is
 for tests; production callers should not treat it as an intended API.
+
+These markers do not justify widening visibility for test convenience. Use them only when
+test access is the reason the method is not private; do not mark ordinary production APIs
+merely because unit tests also call them. Package-private is Java's term for package access;
+`Package protected for unit tests` is the project's comment wording, not the `protected` modifier.
 
 ## Preference Panels
 
@@ -481,6 +492,12 @@ attribute names. Explain their meaning in the name, such as
 
 Use separate constants for distinct concepts even when their values match, such as
 a D-Bus service name and interface name.
+
+### Listener Names
+
+Reserve `listener` and `*Listener` names for callback objects, such as GUI and event listeners.
+Name sockets and channels after the resource they represent. For example, name a
+`ServerSocketChannel` accepting connections `serverSocketChannel`, rather than `listener`.
 
 ### Fields Represent State
 

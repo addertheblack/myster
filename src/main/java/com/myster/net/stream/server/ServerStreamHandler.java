@@ -29,22 +29,12 @@ public abstract class ServerStreamHandler implements ConnectionSection {
         return null;//yipe!
     }
 
-    public final void doSection(ConnectionContext context) throws IOException { //if
-                                                                                // you
-                                                                                // want
-                                                                                // to
-                                                                                // modify
-                                                                                // this
-                                                                                // implementation
-                                                                                // inherit
-                                                                                // from
-                                                                                // ConnectionSection
-        context.socket().out.write(1); //Tells the other end that the command is
-                                     // good! (Standard Myster header)
-        
-        context.socket().out.flush(); // no waiting!
-
-        section(context); //!!!!!
+    /** Acknowledges and executes one blocking section before resuming outer dispatch. */
+    @Override
+    public final void doSection(ConnectionContext context) throws IOException {
+        context.socket().out.write(1);
+        context.socket().out.flush();
+        section(context);
     }
 
     /**

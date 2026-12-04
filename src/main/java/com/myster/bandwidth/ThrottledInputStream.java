@@ -11,8 +11,8 @@ public class ThrottledInputStream extends InputStream {
     }
 
     public int read() throws IOException {
-        while (BandwidthManager.requestBytesIncoming(1) != 1) {
-        }
+        BandwidthManager.requestBytesIncoming(1);
+
         return in.read();
     }
 

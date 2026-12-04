@@ -387,8 +387,9 @@ public class Myster {
         INSTRUMENTATION.info("-------->> Server connection settings added " + (System.currentTimeMillis() - startTime));
         
         
-        // Register mDNS cleanup to run on shutdown
+        // Close stream listeners, accepted connections and mDNS on application shutdown.
         MysterGlobals.addShutdownListener(() -> {
+            serverFacade.shutdownNetworking();
             serverFacade.shutdownMdns();
         });
         

@@ -22,9 +22,8 @@ import com.myster.filemanager.FileTypeListManager;
 import com.myster.cid.ServerCid;
 import com.myster.identity.Identity;
 import com.myster.net.MysterAddress;
-import com.myster.net.TLSSocket;
+import com.myster.net.server.transport.ChannelMysterSocket;
 import com.myster.net.stream.StreamConstants;
-import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.server.transferqueue.TransferQueue;
 import com.myster.server.event.ConnectionManagerEvent;
 import com.myster.server.event.OperatorEvent;
@@ -59,11 +58,14 @@ public class ConnectionRunnable implements Runnable {
     private static final AtomicInteger threadCounter = new AtomicInteger(0);
 
     private final Identity identity;
+    private final Runnable release;
 
     /**
      * Creates a new connection handler for the specified socket.
      * 
      * @param socket the client socket to handle
+     * @param identity local TLS identity
+     * @param release releases the accepted connection from server tracking
      * @param eventSender the event dispatcher for connection events
      * @param transferQueue the queue for managing file transfers
      * @param fileTypeListManager the manager for file type operations
@@ -74,10 +76,10 @@ public class ConnectionRunnable implements Runnable {
                                  ServerEventDispatcher eventSender,
                                  TransferQueue transferQueue,
                                  FileTypeListManager fileTypeListManager,    
-                                 Map<Integer, ConnectionSection> connectionSections) {
+                                 Map<Integer, ConnectionSection> connectionSections,
+                                 Runnable release) {
         this.identity = identity;
-        Thread.currentThread().setName("Server Thread " + (threadCounter.incrementAndGet()));
-
+        this.release = release;
         this.socket = socket;
         this.transferQueue = transferQueue;
         this.eventSender = eventSender;
@@ -122,40 +124,34 @@ public class ConnectionRunnable implements Runnable {
      * recognized codes reset the consecutive count.
      */
     public void run() {
-        eventSender.getOperationDispatcher().fire()
-                .connectEvent(new OperatorEvent(new MysterAddress(socket.getInetAddress())));
+        Thread.currentThread().setName("Server Thread " + threadCounter.incrementAndGet());
+        var remote = new MysterAddress(socket.getInetAddress());
+        var event = new OperatorEvent(remote);
 
-        int sectionCounter = 0;
+        int sectionCount = 0;
         boolean unknownProtocolLogged = false;
         int consecutiveUnknownProtocols = 0;
-        try (var tempTcpSocket = new com.myster.net.stream.client.TCPSocket(socket)) {
-            ConnectionContext context = new ConnectionContext(tempTcpSocket, new MysterAddress(socket.getInetAddress()), null, transferQueue, fileManager, Optional.empty());
 
-            MysterDataInputStream inputStream = context.socket().in;
+        ChannelMysterSocket socket = null;
+        try {
+            eventSender.getOperationDispatcher().fire().connectEvent(event);
 
-            int protocolCode;
-            Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
+            socket = new ChannelMysterSocket(this.socket);
 
-            do {
-                try {
-                    protocolCode = inputStream.readInt();
-                    
-                    // Log the protocol code with multiple representations for debugging
-                    String asciiRepresentation = intToAsciiString(protocolCode);
-                    log.fine("Protocol code received: " + protocolCode + 
-                                     " (0x" + Integer.toHexString(protocolCode).toUpperCase() + 
-                                     ") ASCII: \"" + asciiRepresentation + "\"");
-                } catch (Exception _) {
-                    return;
-                }
+            ConnectionContext context = new ConnectionContext(socket,
+                                                              remote,
+                                                              null,
+                                                              transferQueue,
+                                                              fileManager,
+                                                              Optional.empty());
 
-                sectionCounter++; // Track sections to detect ping connections
-
-                MysterAddress remoteAddress = new MysterAddress(socket.getInetAddress());
+            while (true) {
+                int protocolCode = socket.in.readInt();
+                sectionCount++;
 
                 // Detect TLS ClientHello messages by checking the first 4 bytes
                 if ((protocolCode & 0xFFFF0000) == 0x16030000) {
-                    context.socket().close();
+                    socket.close();
                     log.warning("Detected TLS ClientHello/handshake - closing connection");
                     return;
                 }
@@ -164,7 +160,7 @@ public class ConnectionRunnable implements Runnable {
                 case 0x47455420: // "GET " in ASCII
                 case 0x504F5354: // "POST" in ASCII
                 case 0x4F505449: // "OPTI" in ASCII (part of HTTP OPTIONS)
-                    context.socket().close();
+                    socket.close();
                     log.warning("Detected HTTP request - closing connection");
                     break;
                 case 0x2A310D0A: // Redis RESP: "*1\r\n"
@@ -173,52 +169,31 @@ public class ConnectionRunnable implements Runnable {
                 case 0x666F7820:  // Fox-style Java probe: "fox "
                 case 0x4D474C4E: // "MGLN" — MGLNDD scanner marker
                 case 0x80000028: // ONC/Sun RPC frame marker
-                    context.socket().close();
+                    socket.close();
                     log.warning("Detected scan for unsecured server - closing connection");
                     break;
                 case StreamConstants.START_TLS_SECTION_NUMBER:
                     consecutiveUnknownProtocols = 0;
-                    log.fine("Client requested STLS (Start TLS) connection section");
-                    try {
-                        // Send acceptance response (1 = success in Myster protocol)
-                        context.socket().out.write(1);
-                        context.socket().out.flush();
-                        
-                        TLSSocket tlsSocket = TLSSocket.upgradeServerSocket(socket, identity);
-
-                        Optional<ServerCid> callerCid;
-                        try {
-                            callerCid = Optional.of(ServerCid.fromPublicKey(tlsSocket.getPeerPublicKey()));
-                        } catch (IOException ignored) {
-                            callerCid = Optional.empty();
-                        }
-
-                        // Update context to use encrypted connection with verified caller identity
-                        context = new ConnectionContext(tlsSocket, context.serverAddress(), context.sectionObject(), transferQueue, fileManager, callerCid);
-                        inputStream = context.socket().in;
-                        
-                        log.fine("STLS upgrade successful - connection is now encrypted");
-                        break;
-                        
-                    } catch (Exception e) {
-                        log.warning("Failed to upgrade to TLS: " + e.getMessage());
-                        
-                        // Send rejection (0 = failure in Myster protocol)
-                        context.socket().out.write(0);
-                        context.socket().out.flush();
+                    if (socket.isEncrypted()) {
+                        acknowledge(socket, false);
                         return;
                     }
+                    acknowledge(socket, true);
+                    socket.startTls(identity);
+                    context = new ConnectionContext(socket,
+                                                    remote,
+                                                    null,
+                                                    transferQueue,
+                                                    fileManager,
+                                                    socket.getAuthenticatedPeerKey().map(ServerCid::fromPublicKey));
+                    break;
                 case StreamConstants.PING_SECTION_NUMBER:
                     consecutiveUnknownProtocols = 0;
-                    // Basic acknowledgment protocol
-                    context.socket().out.write(1);
-                    context.socket().out.flush();
+                    acknowledge(socket, true);
                     break;
                 case StreamConstants.DISCONNECT_SECTION_NUMBER:
                     consecutiveUnknownProtocols = 0;
-                    // Acknowledgment and disconnect protocol
-                    context.socket().out.write(1);
-                    context.socket().out.flush();
+                    acknowledge(socket, true);
                     return;
                 default:
                     ConnectionSection section = connectionSections.get(protocolCode);
@@ -228,29 +203,52 @@ public class ConnectionRunnable implements Runnable {
                             String asciiRepresentation = intToAsciiString(protocolCode);
                             log.warning("System detects unknown protocol number: " + protocolCode +
                                         " (0x" + Integer.toHexString(protocolCode).toUpperCase() +
-                                        ") ASCII: \"" + asciiRepresentation + "\" " + System.currentTimeMillis() + " from " + remoteAddress);
+                                        ") ASCII: \"" + asciiRepresentation + "\" " + System.currentTimeMillis() + " from " + remote);
                         }
                         if (++consecutiveUnknownProtocols >= 3) {
-                            context.socket().close();
+                            socket.close();
                             return;
                         }
                         context.socket().out.write(0); // Send rejection for unknown protocol
                     } else {
                         consecutiveUnknownProtocols = 0;
-                        doSection(section, remoteAddress, context);
+                        doSection(section, context);
                     }
                 }
-            } while (true);
-        } catch (IOException ex) {
-            // Connection terminated normally or by error
-        } finally {
-            if (sectionCounter == 0) {
-                eventSender.getOperationDispatcher().fire().pingEvent(new OperatorEvent(new MysterAddress(
-                        socket.getInetAddress())));
             }
+        } catch (IOException ex) {
+            log.fine(() -> "Server connection closed: " + ex.getMessage());
+        } finally {
+            try {
+                if (socket == null) {
+                    this.socket.close();
+                } else {
+                    socket.close();
+                }
+            } catch (IOException ex) {
+                log.fine(() -> "Cannot close server connection: " + ex.getMessage());
+            } finally {
+                try {
+                    if (sectionCount == 0) {
+                        eventSender.getOperationDispatcher().fire().pingEvent(event);
+                    }
+                } finally {
+                    disconnect(event);
+                }
+            }
+        }
+    }
 
-            eventSender.getOperationDispatcher().fire().disconnectEvent(new OperatorEvent(new MysterAddress(
-                    socket.getInetAddress())));
+    private static void acknowledge(ChannelMysterSocket transport, boolean accepted) throws IOException {
+        transport.out.write(accepted ? 1 : 0);
+        transport.out.flush();
+    }
+
+    private void disconnect(OperatorEvent event) {
+        try {
+            eventSender.getOperationDispatcher().fire().disconnectEvent(event);
+        } finally {
+            release.run();
         }
     }
 
@@ -279,22 +277,15 @@ public class ConnectionRunnable implements Runnable {
                                                                    sectionObject));
     }
 
-    /**
-     * Executes a connection section with proper event handling.
-     * 
-     * @param section the connection section to execute
-     * @param remoteAddress the remote client address
-     * @param context the connection context
-     * @throws IOException if an I/O error occurs during section execution
-     */
-    private void doSection(ConnectionSection section, MysterAddress remoteAddress, ConnectionContext context)
-            throws IOException {
+    /** Runs one section and balances its lifecycle events before resuming dispatch. */
+    private void doSection(ConnectionSection section, ConnectionContext context) throws IOException {
         Object sectionObject = section.getSectionObject();
-        fireConnectEvent(section, remoteAddress, sectionObject);
+        var remote = context.serverAddress();
+        fireConnectEvent(section, remote, sectionObject);
         try {
             section.doSection(context.withSectionObject(sectionObject));
         } finally {
-            fireDisconnectEvent(section, remoteAddress, sectionObject);
+            fireDisconnectEvent(section, remote, sectionObject);
         }
     }
 }

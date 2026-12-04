@@ -5,22 +5,15 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketException;
-import java.security.KeyManagementException;
-import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
-import java.security.SecureRandom;
-import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 import java.util.logging.Logger;
 
-import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import com.myster.bandwidth.ThrottledInputStream;
 import com.myster.bandwidth.ThrottledOutputStream;
@@ -67,6 +60,8 @@ public class TLSSocket extends MysterSocket {
             plainSocket.connect(new InetSocketAddress(address.getInetAddress(), address.getPort()),
                     CONNECT_TIMEOUT_MS);
             plainSocket.setSoTimeout(READ_TIMEOUT_MS);
+
+            plainSocket.setTcpNoDelay(true); // Disable Nagle's algorithm for low-latency transfers
             
             // Create temporary streams for negotiation
             MysterDataOutputStream tempOut = new MysterDataOutputStream(plainSocket.getOutputStream());
@@ -134,12 +129,6 @@ public class TLSSocket extends MysterSocket {
         }
     }
 
-    static class EncryptionException extends IOException {
-        public EncryptionException(Exception ex) {
-            super(ex);
-        }
-    }
-    
     /**
      * Upgrades an existing plaintext socket to TLS.
      */
@@ -148,68 +137,31 @@ public class TLSSocket extends MysterSocket {
                                           Optional<PublicKey> expectedServerIdentity,
                                           boolean isClient)
             throws IOException {
-        try {
-            // Create SSL context with the identity's key manager
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            KeyManager[] keyManagers = new KeyManager[]{new IdentityKeyManager(identity)};
+        SSLContext sslContext = TlsContextUtils.create(identity, expectedServerIdentity);
 
-            // Use a trust manager that validates expected server identity
-            TrustManager[] trustManagers = new TrustManager[]{new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                    // Accept all client certificates for P2P
-                }
+        // Create SSL socket layered over the existing socket
+        SSLSocketFactory factory = sslContext.getSocketFactory();
+        SSLSocket sslSocket = (SSLSocket) factory.createSocket(
+                plainSocket,
+                plainSocket.getInetAddress().getHostAddress(),
+                plainSocket.getPort(),
+                true  // autoClose - close underlying socket when SSL socket closes
+        );
 
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType)
-                        throws CertificateException {
-                    if (!expectedServerIdentity.isPresent() || chain.length == 0) {
-                        return;
-                    }
-                    // Get the public key from the server's certificate
-                    java.security.PublicKey serverPublicKey = chain[0].getPublicKey();
-
-                    // Compare with expected server's public key
-                    if (!serverPublicKey.equals(expectedServerIdentity.get())) {
-                        throw new java.security.cert.CertificateException(
-                                "Server certificate does not match expected identity");
-                    }
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }};
-
-            sslContext.init(keyManagers, trustManagers, new SecureRandom());
-
-            // Create SSL socket layered over the existing socket
-            SSLSocketFactory factory = sslContext.getSocketFactory();
-            SSLSocket sslSocket = (SSLSocket) factory.createSocket(
-                    plainSocket,
-                    plainSocket.getInetAddress().getHostAddress(),
-                    plainSocket.getPort(),
-                    true  // autoClose - close underlying socket when SSL socket closes
-            );
-
-            // Configure SSL socket
-            // Set this explicitly on the layered socket before handshake; do not rely on inheritance.
-            sslSocket.setSoTimeout(READ_TIMEOUT_MS);
-            sslSocket.setUseClientMode(isClient);
-            if (isClient) {
-                sslSocket.setNeedClientAuth(true);
-            } else {
-                sslSocket.setWantClientAuth(true);
-            }
-
-            // Perform the handshake
-            sslSocket.startHandshake();
-
-            return sslSocket;
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new EncryptionException(e);
+        // Configure SSL socket
+        // Set this explicitly on the layered socket before handshake; do not rely on inheritance.
+        sslSocket.setSoTimeout(READ_TIMEOUT_MS);
+        sslSocket.setUseClientMode(isClient);
+        if (isClient) {
+            sslSocket.setNeedClientAuth(true);
+        } else {
+            sslSocket.setWantClientAuth(true);
         }
+
+        // Perform the handshake
+        sslSocket.startHandshake();
+
+        return sslSocket;
     }
 
     /**

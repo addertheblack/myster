@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -16,15 +15,14 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
@@ -58,7 +56,7 @@ import com.myster.transaction.TransactionManager;
 import com.myster.transaction.TransactionProtocol;
 import com.myster.type.MysterType;
 
-/** Exercises the real facade and connection dispatcher with in-memory sockets. */
+/** Exercises the real facade dispatcher over loopback and isolates listener and UDP registration. */
 class TestLanServerStats {
     private static final int DEFAULT_PORT = MysterGlobals.DEFAULT_SERVER_PORT;
 
@@ -97,6 +95,10 @@ class TestLanServerStats {
 
     @AfterEach
     void tearDown() {
+        if (facade != null) {
+            facade.shutdownNetworking();
+            facade.shutdownMdns();
+        }
         mdns.close();
         operators.close();
         serverUtils.close();
@@ -186,18 +188,21 @@ class TestLanServerStats {
     }
 
     private byte[] tcpRequest(int port, int section) throws Exception {
-        ByteArrayOutputStream response = new ByteArrayOutputStream();
-        CountDownLatch finished = new CountDownLatch(1);
-        Socket socket = mock(Socket.class);
-        when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
-        when(socket.getLocalPort()).thenReturn(port);
-        when(socket.getInputStream()).thenReturn(new ByteArrayInputStream(
-                ByteBuffer.allocate(4).putInt(section).array()));
-        when(socket.getOutputStream()).thenReturn(response);
-        doAnswer(_ -> { finished.countDown(); return null; }).when(socket).close();
-        listeners.get(port).accept(socket);
-        assertTrue(finished.await(5, TimeUnit.SECONDS), "Connection handler must finish");
-        return response.toByteArray();
+        try (var loopback = ServerSocketChannel.open()) {
+            loopback.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (var client = new Socket()) {
+                client.connect(loopback.getLocalAddress(), 3000);
+                client.setSoTimeout(3000);
+                var accepted = loopback.accept().socket();
+                accepted.setSoTimeout(3000);
+                listeners.get(port).accept(accepted);
+                var request = new MysterDataOutputStream(client.getOutputStream());
+                request.writeInt(section);
+                request.flush();
+                client.shutdownOutput();
+                return client.getInputStream().readAllBytes();
+            }
+        }
     }
 
     private void assertUdpStats(int port, int advertisedPort) throws Exception {

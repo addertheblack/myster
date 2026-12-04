@@ -219,8 +219,10 @@ doing so avoids bootstrap cycles.
 
 #### Server Side
 - **`ServerFacade`** - Main server controller
-  - Manages `Operator` threads (listen on ports)
-  - Routes stream connections to `ConnectionSection` handlers
+  - Manages blocking `Operator` listeners backed by `ServerSocketChannel`
+  - Routes incoming streams through `ConnectionRunnable` and exposes plaintext or TLS
+    blocking streams through `MysterSocket`
+  - Tracks accepted connections for shutdown; async services remain deferred to the chat design
   - Manages datagram transaction protocols
   - Handles dynamic port changes
   - Coordinates mDNS announcements

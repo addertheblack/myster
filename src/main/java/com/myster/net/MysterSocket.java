@@ -10,6 +10,7 @@ import java.util.Optional;
 import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.client.MysterDataOutputStream;
 
+/** Blocking application streams and peer metadata for one Myster connection. */
 public abstract class MysterSocket implements AutoCloseable {
     public final MysterDataInputStream in;
 

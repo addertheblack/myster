@@ -711,24 +711,30 @@ setter or global lookup into the stream implementation. Transport peer-key obser
 association with an expected CID comes from the resolver/expected-key connection contract.
 
 
-## Server transport refactor constraints (planned)
+## Server stream transport ownership
 
-The [server channel transport plan](../plans/server-channel-transport.md) is planning,
-not implemented behavior. Its compatibility boundary is the existing `MysterSocket`
-stream facade carried by `ConnectionContext`; most server section bodies do not use
-concrete Java socket classes. `ServerStreamHandler` centralizes section acceptance.
+`Operator` accepts blocking channels. `ConnectionRunnable` manages section dispatch,
+STLS and the blocking stream lifetime. Section bodies use `ConnectionContext` and
+`MysterSocket`; `ConnectionSection.doSection` retains void completion. See the
+[transport implementation summary](../impl_summary/server-channel-transport.md).
 
-- Current `ConnectionRunnable` closes its socket and fires disconnect events when
-  its worker exits. A future async transfer must move that ownership explicitly.
-- `BoundedExecutor(120, ...)` limits running workers, not all accepted connections;
-  its pending work queue is not an admission bound for long-lived async sessions.
-- `BandwidthManager.requestBytesIncoming/Outgoing` can sleep. Existing throttled
-  streams are appropriate for workers and cannot run on the shared selector thread.
-- `IdentityKeyManager` currently implements socket-oriented `X509KeyManager` hooks;
-  the engine migration must preserve identity selection, including engine alias hooks.
-- Preserve the existing read-timeout policy above. `Socket.setSoTimeout` does not
-  make raw `SocketChannel.read` calls timed reads. A channel/TLS adapter needs to
-  preserve blocking stream behavior, not merely substitute socket types.
+- `ServerStreamHandler` sends/flushed acceptance before running a blocking section.
+  The dispatcher balances section events and continues reading sections on return.
+- The server pool caps running blocking workers at 120. Accepted sockets remain
+  tracked for shutdown, including queued work and interrupted uploads.
+- Blocking TLS uses Socket-view reads to preserve `SO_TIMEOUT`. Network waits and
+  delegated tasks must remain outside the TLS engine monitor.
+- The same-package transport seam switches only an idle, open connection to
+  nonblocking mode. It retires stream I/O while preserving channel, TLS engine,
+  peer identity and buffered bytes. It starts no selector or callback service.
+- Closing the socket or either exposed stream closes its channel in either mode.
+  Only an idle blocking close attempts TLS alerts. After switching, orderly TLS
+  close belongs to the sole nonblocking driver; external close safely aborts I/O.
+- The key manager supplies socket and engine certificate aliases. Derive caller
+  identity from the authenticated connection key.
+- The actor mailbox, direct partial-write API and higher-level object/session layer
+  are deferred design in [chat §4.8](../design/chat.md#48-shared-tcp-io-actor-and-layered-stream-api).
+  Do not add speculative service APIs before that design cycle and a real consumer.
 
 ## Server identity refactoring direction
 

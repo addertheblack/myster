@@ -1,6 +1,7 @@
 package com.myster.net.stream.server.transferqueue;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -102,8 +103,11 @@ public class ServerQueue extends TransferQueue {
 
                 try {
                     wait(WAIT_TIME); // wait on Lock
-                } catch (InterruptedException ex) {
-                    // nothing
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    var failure = new InterruptedIOException("Interrupted while waiting for an upload slot");
+                    failure.initCause(e);
+                    throw failure;
                 }
             }
         }

@@ -227,7 +227,7 @@ The sole allow/deny policy is encoded in `AccessEnforcementUtils.isAllowed(Myste
 5. Otherwise → **deny**.
 
 **TCP path** — caller identity is derived at the STLS upgrade point in `ConnectionRunnable`:
-1. Extract the peer's RSA public key from `TLSSocket.getPeerPublicKey()`.
+1. Read the peer's authenticated public key through `MysterSocket.getAuthenticatedPeerKey()` after the server TLS handshake.
 2. Derive `ServerCid = Trunc128(SHA-256(publicKey.getEncoded()))` via `ServerCid.fromPublicKey()`.
 3. Store in `ConnectionContext.callerCid()` (`Optional.empty()` for plaintext connections).
 4. Each section handler passes it to `AccessEnforcementUtils.isAllowed()` via `AccessListReader`.

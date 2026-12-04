@@ -2,12 +2,39 @@ package com.myster.net.server;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.net.InetAddress;
+import java.net.Socket;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
 import org.junit.jupiter.api.Test;
 
 /**
  * Tests for Operator.flagToEnd() functionality.
  */
 class TestOperator {
+
+    @Test
+    void acceptedChannelStaysBlockingAndOpenAfterListenerStops() throws Exception {
+        var accepted = new CompletableFuture<Socket>();
+        int port = TestServerFacadePortChange.freePort();
+        var operator = new Operator(accepted::complete, port, Optional.of(InetAddress.getLoopbackAddress()));
+        Thread worker = Thread.ofVirtual().start(operator);
+        try (var client = TestServerFacadePortChange.connect(port);
+             var server = accepted.get(3, TimeUnit.SECONDS)) {
+            assertTrue(server.getChannel().isBlocking());
+            assertEquals(120_000, server.getSoTimeout());
+            operator.flagToEnd();
+            worker.join(java.time.Duration.ofSeconds(3));
+            assertFalse(worker.isAlive());
+            client.getOutputStream().write(42);
+            assertEquals(42, server.getInputStream().read());
+        } finally {
+            operator.flagToEnd();
+            worker.join();
+        }
+    }
 
     /**
      * Test that flagToEnd() stops the accept loop by setting the endFlag.

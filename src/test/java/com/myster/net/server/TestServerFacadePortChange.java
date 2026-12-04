@@ -3,14 +3,31 @@ package com.myster.net.server;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.myster.application.MysterGlobals;
+import com.myster.identity.Identity;
+import com.myster.net.mdns.MysterMdnsAnnouncer;
+import com.myster.net.stream.StreamConstants;
+import com.myster.server.event.ServerEventDispatcher;
+import com.myster.tracker.Tracker;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.DatagramProtocolManager;
 import com.myster.net.datagram.DatagramProtocolManager.TransportManager;
@@ -78,6 +95,85 @@ class TestServerFacadePortChange {
                     func.apply(mockTransportManager);
                     return null;
                 });
+    }
+
+    @TempDir
+    Path identityDirectory;
+
+    @Test
+    @Timeout(15)
+    void portRotationKeepsAcceptedConnectionsUntilServerShutdown() throws Exception {
+        int oldPort = freePort();
+        int newPort;
+        do {
+            newPort = freePort();
+        } while (newPort == oldPort);
+        when(preferences.getServerPort()).thenReturn(oldPort);
+        when(preferences.getIdentityName()).thenReturn("Transport test");
+
+        try (var mdns = mockConstruction(MysterMdnsAnnouncer.class);
+             var interfaces = mockStatic(ServerUtils.class)) {
+            interfaces.when(ServerUtils::findMyLanAddress).thenReturn(List.of());
+            ServerFacade facade = new ServerFacade(mock(Tracker.class), null, preferences, datagramManager,
+                    transactionManager, new Identity("host", identityDirectory.toFile()),
+                    null, null, new ServerEventDispatcher());
+            try {
+                facade.startServer();
+                try (Socket first = connect(oldPort); Socket second = connect(oldPort)) {
+                    ping(first);
+                    ping(second);
+                    when(preferences.getServerPort()).thenReturn(newPort);
+                    facade.changePort(oldPort, newPort);
+                    try (Socket replacement = connect(newPort)) {
+                        ping(replacement);
+                        ping(first);
+                        ping(second);
+                        facade.shutdownNetworking();
+                        assertEquals(-1, first.getInputStream().read());
+                        assertEquals(-1, second.getInputStream().read());
+                        assertEquals(-1, replacement.getInputStream().read());
+                    }
+                }
+            } finally {
+                facade.shutdownNetworking();
+                facade.shutdownMdns();
+            }
+        }
+    }
+
+    static int freePort() throws IOException {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            return listener.getLocalPort();
+        }
+    }
+
+    static Socket connect(int port) throws IOException, InterruptedException {
+        var address = new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (true) {
+            var socket = new Socket();
+            try {
+                socket.connect(address, 500);
+                socket.setSoTimeout(3000);
+                return socket;
+            } catch (ConnectException e) {
+                socket.close();
+                if (System.nanoTime() >= deadline) {
+                    throw e;
+                }
+                Thread.sleep(10);
+            } catch (IOException e) {
+                socket.close();
+                throw e;
+            }
+        }
+    }
+
+    private static void ping(Socket socket) throws IOException {
+        var output = new DataOutputStream(socket.getOutputStream());
+        output.writeInt(StreamConstants.PING_SECTION_NUMBER);
+        output.flush();
+        assertEquals(1, socket.getInputStream().read());
     }
 
     /**

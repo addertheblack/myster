@@ -5,7 +5,7 @@
 **Started:** 22 November 2026
 
 `Resolved` records a selected design direction, not implemented behavior or
-approval of the whole epic. C1–C5 are the maintainer's protocol, server-core,
+approval of the whole epic. C1–C6 are the maintainer's protocol, server-core,
 shared-I/O, framing, and transport-refactor inputs recorded in
 [design §1](chat.md#1-purpose-and-sources).
 Proposed refinements remain separate from those inputs. Requirement links identify
@@ -203,37 +203,90 @@ live-media participation or a new configurable permission prerequisite.
 
 ## D-009 — Shared server I/O loop
 
-**Status:** Resolved as the target I/O model; TCP/TLS integration remains open.\
-**Basis:** C3 proposes one thread waiting across connected TCP streams, with
-handler-context outbound submission waking it to send, following Myster's UDP
-pattern. Repository evidence confirms that pattern in `AsyncDatagramSocket`.\
-**Affected requirements:** REQ-010; shared execution foundation for the asynchronous
-commands/events under D-003/004 and the handler/subscription model under D-007/008.
+**Status:** Resolved as the target I/O model; async integration is deferred.
 
-One server I/O thread services the chat connections. Keep handlers off that
-thread and route their output through recipient-session queues and an I/O wakeup.
-Each connection needs independent incremental framing and partial-write state;
-only its I/O owner touches the transport. The selected model does not make all
-server work single-threaded or require commands to complete in receive order.
+**Basis:** C3 selects one thread waiting across connected TCP streams, with handler-context
+outbound submission waking it, following Myster's UDP pattern. C6 limits the current
+implementation to the socket/TLS foundation.
 
-An alternative is a virtual-thread reader and queued writer per connection,
-retaining the current blocking TLS streams and the same handler/context model.
-That is a credible async application design, but it does not implement C3's
-shared I/O thread. A selector loop is the proposed mechanism for the selected
-direction; exact executor/queue APIs are local implementation choices.
+**Affected requirements:** REQ-010; shared execution foundation for D-003/004 and D-007/008.
 
-Consequences: C5 requests a separate shared-server refactor because existing
-handlers are blocking and most incoming traffic encrypted. CHAT-00's
-[transport plan](../plans/server-channel-transport.md) now owns selectable TCP/TLS,
-listener/STLS/section ownership, identity/throttling integration, and admission.
-Current `TLSSocket` wraps blocking `SSLSocket` streams; it cannot simply be added
-to the selector. The author proposes a channel/`SSLEngine` transport owning TLS
-from negotiation onward in [design §4.8](chat.md#48-shared-tcp-io-loop), exposing
-blocking `MysterSocket` streams to legacy sections. It can start with blocking
-channel I/O and later transfer that connection, engine and buffers to async
-ownership; it does not need to start its TLS handshake in non-blocking mode.
-Bound frames, dispatch, and output; define overload, fairness, and shutdown
-behavior. Validate idle-loop wakeup, partial reads/writes, slow-recipient isolation,
-and existing encrypted-server compatibility in CHAT-00 before CHAT-01 relies on
-its contracts. The transport plan does not establish implementation, whole-epic
-convergence or readiness to implement CHAT-01.
+One server I/O owner services chat connections and keeps application handlers off that thread.
+Channel acceptance and engine-based TLS provide a credible mode-switch foundation. Existing
+sections remain blocking and outgoing clients retain SSLSocket. A virtual-thread reader/writer
+per connection remains a viable alternative, but does not implement the shared I/O direction.
+
+CHAT-00 contains ChannelMysterSocket/TlsEngineState and an internal quiescent mode-switch seam.
+It contains no production selector/session service or dispatcher handoff. Earlier experimental
+AsyncStream scaffolding is removed under D-011. D-010 records the selected actor/partial-write
+direction for a separate design cycle; neither this decision nor the transport refactor freezes
+that future public API. See [design §4.8](chat.md#48-shared-tcp-io-actor-and-layered-stream-api).
+
+## D-010 — Actor ownership and direct partial writes
+
+**Status:** Resolved direction; detailed API/lifetime design deferred.
+
+**Basis:** C6, the maintainer's explicit preference for an I/O actor and direct partial writes.
+
+**Affected requirements:** REQ-010; execution foundation for asynchronous commands/events.
+
+One actor owns mutable connection/TLS/selector state. Other threads post bounded short commands,
+then wake its selector. Worker results return as commands, rather than mutating session flags.
+Bound outstanding work and interleave mailbox/network processing fairly. Blocking callbacks,
+bandwidth waits and TLS delegated tasks stay off the actor.
+
+The preferred low-level write waits for one actor attempt and returns consumed plaintext bytes,
+possibly zero. A large source is partially consumed without an all-or-nothing size restriction,
+without copying whole submissions into a transport application queue, and without retaining the
+caller's source after return. TLS ciphertext retention remains bounded and independent of that
+source. Exact admission, errors, interruption and shutdown contracts need the next design cycle.
+The actor must never enqueue work and wait for itself.
+
+Higher layers own application buffering, complete-frame ordering, backpressure/retry and
+MessagePak framing. A terminating/non-batchable chat section owns the rest of the connection
+and closes it rather than resuming ordinary section dispatch. A partially sent frame cannot be
+interleaved with another frame. Compared with the removed copied-submission API, the actor
+rendezvous adds a scheduling round trip; its performance has not been established.
+
+## D-011 — Transport-only implementation boundary
+
+**Status:** Resolved.
+
+**Basis:** C6, the maintainer's concern about shipping unused AsyncStream complexity and explicit
+request to keep only the encrypted channel socket until a real consumer and another design cycle.
+
+**Affected requirements:** REQ-010 foundation; project scope decision for CHAT-00, not a change
+in product priorities or acceptance requirements.
+
+Keep channel-backed blocking acceptance, shared identity/TLS configuration, the engine-backed
+blocking facade, shutdown cleanup and an internal switch preserving channel/engine/buffers.
+Remove AsyncStreamService/Session/Handler, SectionResult and async dispatcher/facade wiring;
+restore the void blocking section contract. No new public async API replaces them in this slice.
+Direct same-package fixtures prove mode-switch capability without a production async service.
+
+This narrows implementation without abandoning D-009/010. The actor, low-level partial-write
+API and higher-level object/session layer remain design work. Current results must not claim
+that those removed services are delivered or that their earlier tests verify the final slice.
+
+## D-012 — Explicit buffered-output follow-up
+
+**Status:** Proposed follow-up; implementation deferred.
+
+**Basis:** C6, the maintainer's request to investigate BufferedOutputStream with TCP_NODELAY
+as a next shared-server improvement, outside the current changeset.
+
+**Affected requirements:** Shared-server performance/compatibility constraint for CHAT-00;
+no additional product requirement or chat dependency is introduced.
+
+Investigate application buffering above TLS while keeping TCP_NODELAY enabled. Buffering can
+combine small protocol writes before encryption, but existing handlers often rely on immediate
+writes. Audit flushes before dependent peer reads, at section completion and during interactive
+protocols, queued transfers, final partial buffers, failures and close. Verify representative
+thumbnail/request latency and bulk throughput with unchanged wire formats.
+
+Do not build flush semantics around briefly toggling TCP_NODELAY: the [Linux TCP manual](https://man7.org/linux/man-pages/man7/tcp.7.html)
+documents a pending-output flush side effect. [Apple's option handler](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/tcp_usrreq.c#L2181)
+only changes the flag, and [Windows documentation](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-tcp-socket-options)
+provides no matching pending-output flush guarantee. Native macOS/Windows equivalence remains
+unverified. This follow-up needs its own design/plan and compatibility validation before
+adding global buffering.

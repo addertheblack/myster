@@ -8,15 +8,16 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 
-import javax.net.ssl.X509KeyManager;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.X509ExtendedKeyManager;
 
 import com.myster.identity.Identity;
 
 /**
  * Custom KeyManager that uses an Identity object to provide the key pair and certificate
- * for TLS connections.
+ * for TLS connections driven by a socket or an engine.
  */
-public class IdentityKeyManager implements X509KeyManager {
+public class IdentityKeyManager extends X509ExtendedKeyManager {
     private final Identity identity;
     private KeyPair keyPair;
     private X509Certificate[] certificateChain;
@@ -82,6 +83,16 @@ public class IdentityKeyManager implements X509KeyManager {
             return "myster-identity";
         }
         return null;
+    }
+
+    @Override
+    public String chooseEngineClientAlias(String[] keyTypes, Principal[] issuers, SSLEngine engine) {
+        return chooseClientAlias(keyTypes, issuers, null);
+    }
+
+    @Override
+    public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine) {
+        return chooseServerAlias(keyType, issuers, null);
     }
 
     @Override

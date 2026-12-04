@@ -40,11 +40,11 @@ public class BandwidthManager {
      * variables at the time and during the time of its calling.
      * @throws IOException When thread is interrupted - does not remove interrupted flag
      */
-    public static final int requestBytesIncoming(int maxBytes) throws IOException {
+    public static final void requestBytesIncoming(int maxBytes) throws IOException {
         if (!data.incommingIsEnabled)
-            return maxBytes;
+            return;
 
-        return data.incommingImpl.requestBytes(maxBytes);
+        data.incommingImpl.requestBytes(maxBytes);
     }
 
     /**
@@ -53,11 +53,11 @@ public class BandwidthManager {
      * variables at the time and during the time of its calling.
      * @throws IOException When thread is interrupted - does not remove interrupted flag
      */
-    public static final int requestBytesOutgoing(int maxBytes) throws IOException {
+    public static final void requestBytesOutgoing(int maxBytes) throws IOException {
         if (!data.outgoingIsEnabled)
-            return maxBytes;
+            return;
 
-        return data.outgoingImpl.requestBytes(maxBytes);
+        data.outgoingImpl.requestBytes(maxBytes);
     }
 
     //////////GUI
@@ -451,7 +451,7 @@ class BandwidthImpl implements Bandwidth {
 
     //NOTE: I RE-WROTE THE BELOW 03/01/04 It works well but I need to get rid
     // of the VECTOR <-
-    public final int requestBytes(int maxBytes) throws IOException {
+    public final void requestBytes(int maxBytes) throws IOException {
         double r;
         
         synchronized (this) {
@@ -465,13 +465,14 @@ class BandwidthImpl implements Bandwidth {
             reSleepAll();
         }
 
-        b.sleepNow();
-
-        synchronized (this) {
-            transfers.remove(b);
-            reSleepAll();
+        try {
+            b.sleepNow();
+        } finally {
+            synchronized (this) {
+                transfers.remove(b);
+                reSleepAll();
+            }
         }
-        return maxBytes;
     }
 
     public final synchronized void setRate(double rate) {
@@ -483,9 +484,9 @@ interface Bandwidth {
     /**
      * @throws IOException when thread is interrupted. Does not remove thread interrupted flag.
      */
-    public int requestBytes(int maxBytes) throws IOException;
+    void requestBytes(int maxBytes) throws IOException;
 
-    public void setRate(double rate);
+    void setRate(double rate);
 }
 
 /*

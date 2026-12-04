@@ -104,6 +104,13 @@ What this all boils down to is you can skip documenting things that your user wi
 
 Here's a list of the more common assumptions and “surprises” requiring documentation for methods as well as suggestions on how to structure your code in order to avoid a design that introduces the surprise in the first place..
 
+When a method is non-private solely to allow unit tests to access it, document that reason
+on its declaration using the appropriate marker: `/** Package protected for unit tests */`,
+`/** Protected for unit tests */`, or `/** Public for unit tests */`. Include the marker phrase
+in existing Javadoc rather than replacing the method's behavioral contract. Follow the
+[visibility widened for unit tests convention](myster-coding-conventions.md#visibility-widened-for-unit-tests)
+for choosing the narrowest necessary access and deciding whether a test seam is justified.
+
 1. ### **Implicit Types**
 
 An implicit type is a data type overlaid with additional, implicit semantic meaning.
