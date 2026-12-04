@@ -1,5 +1,11 @@
 package com.myster.net;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import java.io.BufferedOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -9,11 +15,6 @@ import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 import java.util.logging.Logger;
-
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLPeerUnverifiedException;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
 
 import com.myster.bandwidth.ThrottledInputStream;
 import com.myster.bandwidth.ThrottledOutputStream;
@@ -62,10 +63,35 @@ public class TLSSocket extends MysterSocket {
             plainSocket.setSoTimeout(READ_TIMEOUT_MS);
 
             plainSocket.setTcpNoDelay(true); // Disable Nagle's algorithm for low-latency transfers
-            
+
+            var bout = new BufferedOutputStream(plainSocket.getOutputStream());
+
             // Create temporary streams for negotiation
-            MysterDataOutputStream tempOut = new MysterDataOutputStream(plainSocket.getOutputStream());
-            MysterDataInputStream tempIn = new MysterDataInputStream(plainSocket.getInputStream());
+            var fis = new FilterInputStream(plainSocket.getInputStream()) {
+                @Override
+                public int read() throws IOException {
+                    bout.flush();
+
+                    return super.read();
+                }
+
+                @Override
+                public int read(byte[] b) throws IOException {
+                    bout.flush();
+
+                    return super.read(b);
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws IOException {
+                    bout.flush();
+
+                    return super.read(b, off, len);
+                }
+            };
+
+            MysterDataOutputStream tempOut = new MysterDataOutputStream(bout);
+            MysterDataInputStream tempIn = new MysterDataInputStream(fis);
             
             // Send STLS connection section request using Myster protocol pattern
             tempOut.writeInt(STLS_CONNECTION_SECTION);

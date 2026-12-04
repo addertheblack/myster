@@ -3,15 +3,19 @@ package com.myster.net.server.transport;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -43,6 +47,111 @@ class TestChannelMysterSocket {
     @TempDir
     Path directory;
 
+    @Test
+    @Timeout(10)
+    void smallWritesStayBufferedUntilExplicitFlush() throws Exception {
+        try (var listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (var client = SocketChannel.open(listener.getLocalAddress());
+                 var socket = new ChannelMysterSocket(listener.accept().socket())) {
+                client.socket().setSoTimeout(100);
+                var input = new DataInputStream(client.socket().getInputStream());
+                socket.out.write(42);
+                socket.out.writeInt(12345);
+                assertThrows(SocketTimeoutException.class, input::read);
+
+                socket.out.flush();
+                client.socket().setSoTimeout(3000);
+                assertEquals(42, input.readUnsignedByte());
+                assertEquals(12345, input.readInt());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void aFlushFailurePreventsTheInputRead() throws Exception {
+        var failure = new IOException("Cannot send buffered output");
+        var input = mock(InputStream.class);
+        var output = new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+                throw failure;
+            }
+        };
+        try (var listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (var client = SocketChannel.open(listener.getLocalAddress());
+                 var channel = listener.accept()) {
+                var socketView = mock(Socket.class);
+                when(socketView.getChannel()).thenReturn(channel);
+                when(socketView.getInputStream()).thenReturn(input);
+                when(socketView.getOutputStream()).thenReturn(output);
+                try (var socket = new ChannelMysterSocket(socketView)) {
+                    socket.out.write(42);
+                    assertSame(failure, assertThrows(IOException.class, socket.in::read));
+                    verifyNoInteractions(input);
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, single", "false, array", "false, slice", "false, fully", "false, int",
+                "true, single", "true, array", "true, slice", "true, fully", "true, int"})
+    @Timeout(10)
+    void inputReadsFlushBufferedOutputBeforeWaitingForTheReply(boolean encrypted, String readMethod)
+            throws Exception {
+        var identity = new Identity("flush-server", directory.toFile());
+        byte[] reply = {42, 42, 42, 42};
+        try (var listener = ServerSocketChannel.open();
+             var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            var address = (InetSocketAddress) listener.getLocalAddress();
+            var server = workers.submit(() -> {
+                try (var socket = new ChannelMysterSocket(listener.accept().socket())) {
+                    socket.setSoTimeout(3000);
+                    if (encrypted) {
+                        assertEquals(TLSSocket.STLS_CONNECTION_SECTION, socket.in.readInt());
+                        socket.out.write(1);
+                        socket.startTls(identity);
+                    }
+                    socket.out.writeInt(12345);
+                    switch (readMethod) {
+                        case "single" -> assertEquals(42, socket.in.read());
+                        case "array" -> {
+                            byte[] received = new byte[1];
+                            assertEquals(1, socket.in.read(received));
+                            assertEquals(42, received[0]);
+                        }
+                        case "slice" -> {
+                            byte[] received = new byte[3];
+                            assertEquals(1, socket.in.read(received, 1, 1));
+                            assertArrayEquals(new byte[] {0, 42, 0}, received);
+                        }
+                        case "fully" -> {
+                            byte[] received = new byte[reply.length];
+                            socket.in.readFully(received);
+                            assertArrayEquals(reply, received);
+                        }
+                        case "int" -> assertEquals(0x2a2a2a2a, socket.in.readInt());
+                        default -> throw new AssertionError("Unknown read method: " + readMethod);
+                    }
+                }
+                return null;
+            });
+            try (var client = encrypted ? TLSSocket.createClientSocket(
+                         new MysterAddress(address.getAddress(), address.getPort()), identity, Optional.empty())
+                         : new ChannelMysterSocket(SocketChannel.open(address).socket())) {
+                client.setSoTimeout(3000);
+                assertEquals(12345, client.in.readInt());
+                client.out.write(reply);
+                client.out.flush();
+            }
+            server.get(3, TimeUnit.SECONDS);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @Timeout(10)
@@ -73,6 +182,7 @@ class TestChannelMysterSocket {
                     if (encrypted) {
                         assertEquals(payload.length, tls.plaintextAvailable());
                     }
+                    socket.out.write(42);
                     transport.switchToNonBlocking();
                     assertFalse(channel.isBlocking());
                     assertEquals(channel, transport.channel);
@@ -95,6 +205,7 @@ class TestChannelMysterSocket {
                 client.setSoTimeout(3000);
                 client.out.write(ByteBuffer.allocate(4 + payload.length).putInt(999_010).put(payload).array());
                 client.out.flush();
+                assertEquals(42, client.in.readUnsignedByte());
                 byte[] response = new byte[payload.length];
                 client.in.readFully(response);
                 assertArrayEquals(payload, response);
@@ -245,6 +356,8 @@ class TestChannelMysterSocket {
                     transport.in.close();
                 }
                 assertFalse(transport.transport().channel.isOpen());
+                assertThrows(IOException.class, () -> transport.out.write(1));
+                assertThrows(IOException.class, transport.out::flush);
                 reader.get(3, TimeUnit.SECONDS);
             }
         }

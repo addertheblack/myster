@@ -1,5 +1,6 @@
 package com.myster.net.server.transport;
 
+import java.io.BufferedOutputStream;
 import java.io.FilterInputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -28,10 +29,12 @@ import com.myster.net.stream.client.MysterDataOutputStream;
 
 /**
  * Blocking server streams over a channel, with optional TLS and retained record state.
+ * Output is buffered and flushed before input reads, TLS upgrades and nonblocking handoffs.
  * Closing either stream closes the blocking connection and unblocks its other users.
  * A transport driver in this package can switch an idle connection to nonblocking mode.
  * That retires stream I/O while preserving the channel, peer identity and TLS buffers.
  * Closing the socket or either stream closes the connection in either mode.
+ * Flush final application output explicitly before closing.
  */
 public final class ChannelMysterSocket extends MysterSocket {
     private final Transport transport;
@@ -46,7 +49,7 @@ public final class ChannelMysterSocket extends MysterSocket {
             public void close() throws IOException {
                 transport.close();
             }
-        }, new MysterDataOutputStream(transport.output()) {
+        }, new MysterDataOutputStream(transport.output) {
             @Override
             public void close() throws IOException {
                 transport.close();
@@ -55,7 +58,7 @@ public final class ChannelMysterSocket extends MysterSocket {
         this.transport = transport;
     }
 
-    /** Performs the server handshake after the dispatcher flushes plaintext STLS acceptance. */
+    /** Flushes plaintext output, including STLS acceptance, then performs the server handshake. */
     public void startTls(Identity identity) throws IOException {
         transport.startTls(identity);
     }
@@ -146,6 +149,7 @@ public final class ChannelMysterSocket extends MysterSocket {
         private final Socket socket;
         private final InputStream rawInput;
         private final OutputStream rawOutput;
+        private final OutputStream output;
         private final Object networkReader = new Object();
         private final Object networkWriter = new Object();
         private final Object appReader = new Object();
@@ -167,6 +171,7 @@ public final class ChannelMysterSocket extends MysterSocket {
             }
             rawInput = socket.getInputStream();
             rawOutput = socket.getOutputStream();
+            output = createOutput();
         }
 
         private synchronized void beginBlocking() throws IOException {
@@ -181,12 +186,15 @@ public final class ChannelMysterSocket extends MysterSocket {
         }
 
         private void startTls(Identity identity) throws IOException {
-            synchronized (this) {
-                if (tls != null || operations != 0) {
-                    throw new IOException("TLS requires an idle plaintext connection");
+            synchronized (appWriter) {
+                output.flush();
+                synchronized (this) {
+                    if (tls != null || operations != 0) {
+                        throw new IOException("TLS requires an idle plaintext connection");
+                    }
+                    beginBlocking();
+                    upgrading = true;
                 }
-                beginBlocking();
-                upgrading = true;
             }
 
             try {
@@ -342,6 +350,7 @@ public final class ChannelMysterSocket extends MysterSocket {
                     synchronized (appReader) {
                         beginBlocking();
                         try {
+                            output.flush();
                             return in.read();
                         } finally {
                             endBlocking();
@@ -354,6 +363,7 @@ public final class ChannelMysterSocket extends MysterSocket {
                     synchronized (appReader) {
                         beginBlocking();
                         try {
+                            output.flush();
                             return in.read(bytes, offset, length);
                         } finally {
                             endBlocking();
@@ -366,6 +376,7 @@ public final class ChannelMysterSocket extends MysterSocket {
                     synchronized (appReader) {
                         beginBlocking();
                         try {
+                            output.flush();
                             return in.skip(length);
                         } finally {
                             endBlocking();
@@ -385,7 +396,7 @@ public final class ChannelMysterSocket extends MysterSocket {
             };
         }
 
-        private OutputStream output() {
+        private OutputStream createOutput() {
             var plain = new OutputStream() {
                 @Override
                 public void write(int value) throws IOException {
@@ -407,7 +418,8 @@ public final class ChannelMysterSocket extends MysterSocket {
                     rawOutput.flush();
                 }
             };
-            return new FilterOutputStream(new ThrottledOutputStream(plain)) {
+            // Keep ownership checks outside the buffer so retired streams reject even small writes.
+            return new FilterOutputStream(new BufferedOutputStream(new ThrottledOutputStream(plain))) {
                 @Override
                 public void write(int value) throws IOException {
                     synchronized (appWriter) {
@@ -447,17 +459,28 @@ public final class ChannelMysterSocket extends MysterSocket {
         }
 
         /**
-         * Retires blocking streams without replacing TLS state. The caller becomes the sole
+         * Flushes buffered output and retires blocking streams without replacing TLS state.
+         * The caller becomes the sole
          * driver of the channel and TLS buffers; no selector, worker or callback is started.
          * Active stream operations, including negotiation and bandwidth waits, refuse the switch.
          * Package protected for unit tests.
          */
-        synchronized void switchToNonBlocking() throws IOException {
+        void switchToNonBlocking() throws IOException {
+            checkNonBlockingHandoff();
+            synchronized (appWriter) {
+                output.flush();
+                synchronized (this) {
+                    checkNonBlockingHandoff();
+                    channel.configureBlocking(false);
+                    owner = Owner.NONBLOCKING;
+                }
+            }
+        }
+
+        private synchronized void checkNonBlockingHandoff() throws IOException {
             if (owner != Owner.BLOCKING || operations != 0 || !channel.isOpen()) {
                 throw new IOException("Connection is not ready for nonblocking I/O");
             }
-            channel.configureBlocking(false);
-            owner = Owner.NONBLOCKING;
         }
 
         private void close() throws IOException {
