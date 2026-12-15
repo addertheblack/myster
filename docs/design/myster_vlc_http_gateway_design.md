@@ -79,6 +79,21 @@ HTTP Gateway layer:
 - Multi‑source streaming hidden behind gateway.
 - Signed redirect URLs to other peers.
 
+### Revisit the HTTP server library
+
+The hello-world prototype (since deleted) serves HTTP and HTTPS through `ConnectionRunnable` on
+the same TCP port as the native Myster protocol. Direct HTTPS uses Myster's TLS
+engine.
+
+- The JDK's `jdk.httpserver` module provides `HttpServer` and `HttpsServer`.
+  Each opens its own listener. To keep the shared port, Myster would relay HTTP
+  traffic to a second listener bound to loopback. [JDK HttpServer API](https://docs.oracle.com/en/java/javase/26/docs/api/jdk.httpserver/com/sun/net/httpserver/HttpServer.html)
+- Apache HttpCore can process HTTP/1.1 over an existing connection. An adapter
+  would pass Myster's application streams to HttpCore after any TLS handshake
+  and replay the four HTTP bytes already read during protocol detection. [HttpCore HttpService API](https://hc.apache.org/httpcomponents-core-5.5.x/current/httpcore5/apidocs/org/apache/hc/core5/http/impl/io/HttpService.html)
+
+If we keep the shared port, evaluate the HttpCore adapter first.
+
 ---
 
 ## Summary

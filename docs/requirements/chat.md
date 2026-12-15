@@ -1,8 +1,8 @@
 # Myster text chat — requirements specification
 
-**Revision:** 0.10 — 18 November 2026\
+**Revision:** 0.11 — 5 December 2026\
 **Readiness:** Ready with assumptions for epic design; not an approved or scheduled release baseline.\
-**Scope:** Persistent hosted text chat, shared community/room foundations, and prioritized text-chat extensions.\
+**Scope:** Persistent hosted text chat, server-scoped connected-people lists, shared community/room foundations, and prioritized text-chat extensions.\
 **Companion:** [Live voice/video chat requirements](voice-video-chat.md), scoped separately.
 
 ## 1. Intent and sources
@@ -16,6 +16,12 @@ Text is asynchronous and persistent. People can return, find where they left off
 and continue. The text-chat MVP uses public shared rooms; privileges, roles, and
 configurable access restrictions are Should-haves that can follow working chat.
 Private one-to-one and ad hoc group conversations are separate Should-haves.
+
+Each server has its own list of people currently connected to chat. Users can display
+that list independently of the selected text room. Myster has connections to particular
+servers, rather than one network-wide connected or available status. For this list a
+person is connected or absent; permission to access a server and previous visits do
+not establish a current connection.
 
 This document owns text chat and the shared community identity, room hierarchy,
 discovery, and optional access-control requirements. [Live voice/video](voice-video-chat.md)
@@ -63,6 +69,20 @@ interoperability with those products, or their entire feature sets.
 - **U13:** Maintainer's link-target requirement and priority clarification,
   18 November 2026: each message and conversation should have a UUID so
   `myster://` URLs can link to them. This is a Should.
+- **U14:** Maintainer's connected-people requirement, 5 December 2026: displaying
+  each server's currently connected people is P1 / Must. Only an open chat connection
+  qualifies; file-transfer or other service connections alone do not. The list excludes
+  disconnected people, including those with access or previous visits. Status is binary
+  and specific to that server, with no network-wide availability state. Text-room
+  selection does not determine membership; a future voice-participant list belongs
+  to the room's live conversation. The maintainer requested this specification update.
+  A client command returns the complete connected-people list in its response;
+  subsequent connect/disconnect events identify the person. Each person object
+  contains their CID and name.
+- **U15:** Maintainer's person-icon command and priority, 5 December 2026: a client
+  can request an icon representing someone, specifying a square size up to 128 pixels
+  and the formats it understands. Icons use 32-bit image data, usually PNG-encoded.
+  The maintainer confirms this as a Should enhancement, separate from the P1 / Must roster.
 - **E1:** [Resource-link design](../design/Myster%20Resource%20Links.md) and
   [implementation summary](../impl_summary/myster-resource-links.md). Server-only,
   type, and file destinations already exist; chat destinations are additional work.
@@ -86,6 +106,7 @@ the optional new text-chat outcome is cross-host chat.
 |---|---|
 | Host / community server | The Myster server hosting these conversations. Its identity is the community identity. |
 | Participant / member | A person represented initially by one existing server identity, identified by its CID. No separate chat account system is requested. |
+| Connected person | A participant with an open chat connection to the particular host. This is current connection state, not access-list membership, visit history, or network-wide availability. |
 | Chat group | An organizational container for rooms or further chat groups. “Folder” in earlier drafts was an analogy, not a shared filesystem folder. Final UI naming is undecided. |
 | Chat room / area | A persistent text conversation location in the chat hierarchy. The live-media companion uses this same room identity when voice/video is included. |
 | Private conversation | Optional persistent one-to-one or ad hoc group messaging within a host; not a global inbox. |
@@ -98,7 +119,8 @@ the optional new text-chat outcome is cross-host chat.
 
 Success for the core text-room experience means participants can exchange and
 retrieve text, resume with host-maintained unread state, use a button to reach the
-next unread messages in a readable conversation, and search a conversation.
+next unread messages in a readable conversation, search a conversation, and display
+the current host's connected-people list.
 Configurable access restrictions, privileges, roles, private conversations, richer
 content conveniences, and cross-host chat do not have to precede these outcomes.
 Live audio/video has separate success evidence in the companion document.
@@ -124,13 +146,13 @@ No room capacity, attachment size, or storage-capacity numbers have been supplie
 
 **Explicit** means the user assigned the priority. **Proposed** means the outcome
 was requested but its priority remains an author proposal. Rows default to U1;
-U2–U13 markers identify revisions or additions. Stable requirement IDs are never
+U2–U15 markers identify revisions or additions. Stable requirement IDs are never
 renumbered or reused. Dependencies identify product prerequisites, not work order.
 Acceptance evidence below describes observable behavior, not completed testing.
 
 REQ-029–030, REQ-032–033, REQ-050–052, and REQ-056–062 are owned by
 [the live-media baseline](voice-video-chat.md#3-requirements). All other existing
-REQ-001–077 are owned here, including REQ-031's independence of text from live
+REQ-001–079 are owned here, including REQ-031's independence of text from live
 participation. Each requirement has one authoritative row; gaps in numbering
 reflect the split, not removed requirements.
 
@@ -194,12 +216,21 @@ acceptance behavior without becoming prerequisites for core rooms.
 
 ### 3.2 Rooms, persistence, private conversations, and threads
 
+REQ-078 includes U14's protocol constraint: a client requests the complete current
+list with a command and receives it in that command's response. Connect/disconnect
+events notify clients as people come and go. List entries and the person object in
+each event contain CID and name. Demonstrate an initial full response followed by
+both event kinds updating the displayed list. Exact operation names and wire encoding
+belong to design.
+
 | ID | Priority / source state | Outcome and acceptance evidence | Dependencies | Issues |
 |---|---|---|---|---|
 | REQ-010 | Must — Proposed; U9 removes access-control prerequisite | **Hosted room conversations.** Participants exchange text in a chosen host's public room; other participants can read it. If the Should access controls are included, the room enforces those restrictions. | REQ-011 | None |
 | REQ-011 | Must — Explicit; U3 | **Independent chat hierarchy.** Nested chat groups contain groups and rooms. Demonstrate navigation through several levels, with no requirement to create or reuse shared-file folders. | REQ-001 | Q-013 |
 | REQ-012 | Must — Explicit; U3 | **Persistent history, no automatic purge initially.** Text survives later visits and a normal host restart. History and stored images do not disappear due to age. Explicit deletion follows REQ-018, REQ-047, and REQ-066. | REQ-010 | Q-006 |
-| REQ-031 | Must — Explicit | **Asynchronous text independent of live presence.** A member can read/post text without joining the live portion. A live text-reader roster is not required. | REQ-010, REQ-012 | None |
+| REQ-031 | Must — Explicit | **Asynchronous text independent of live presence.** A member can read/post text without joining the live portion. A live text-reader roster is not required. REQ-078 separately requires the server-wide chat-connection list. | REQ-010, REQ-012 | None |
+| REQ-078 | Must — Explicit; U14 (P1) | **Server-scoped connected-people list.** Users can display each host's current list of people with an open chat connection, updated as they connect/disconnect. A person is connected or absent for that host; no global Myster availability state is introduced. Changing text rooms alone does not change this list. People with access but no chat connection and previous visitors are absent; file-transfer-only connections do not qualify. Demonstrate live connection changes and independent rosters across two hosts. | REQ-001, REQ-002, REQ-010 | Q-025 |
+| REQ-079 | Should — Explicit; U15 | **Person-icon retrieval.** A client can send a command for a person's 32-bit icon, requesting a square size no greater than 128 pixels and listing the image formats it understands. The response uses an understood format; PNG is the usual encoding. Demonstrate a requested supported size/format, independent of loading the CID/name roster. Exact encoding, absent-icon behavior and no-common-format handling belong to design. | REQ-002, REQ-010 | None |
 | REQ-013 | Should — Explicit | **Configurable retention.** A configured age can expire/delete history if this feature is included. Without it, history simply remains stored. It is not a prerequisite for persistence. | REQ-012 | Q-019 |
 | REQ-014 | Should — Explicit; U3 revises proposed Must | **Persistent one-to-one private conversations.** Two members can exchange private text and reopen that conversation on the same host. Unrelated ordinary members cannot read it. No global or cross-host inbox is required. | REQ-002, REQ-004, REQ-012 | Q-004 |
 | REQ-015 | Should — Revised with REQ-014; U3 | **Returning private-message recipients.** If private conversations are included, new messages remain indicated when the recipient next opens that host. Core room unread behavior is independently required below. | REQ-014, REQ-053, REQ-054 | Q-004, Q-005 |
@@ -351,6 +382,7 @@ document links to them.
 | Q-021 | REQ-064 | **Unspecified limit.** Arbitrary uploads require a file-size limit; value/configuration has not been chosen. | Set before upload acceptance validation; no invented number. |
 | Q-023 | REQ-069 | **Deferred future decision.** Define authorization for grouping identities into one conceptual person and confirm the proposed priority. Existing identity-equivalence facilities should be investigated rather than replaced by assumption. | Per-CID state remains sufficient initially. |
 | Q-024 | REQ-004–008, REQ-044–046 | **Resolved U6/U7/U8; priority revised U9.** Privileges, roles, individual grants, inherited access rules, and owner access controls are Shoulds so working chat can precede them. Named bundles and direct/single-role/multiple-role/combined assignments retain their acceptance behavior. Unix-style user groups remain excluded. The later privilege system remains general to Myster, with chat as its first consumer. | Resolved; no MVP dependency on configurable access controls, roles, user groups, or another resource integration. |
+| Q-025 | REQ-078 | **Resolved U14.** The roster contains people with an open chat connection to that host. File-transfer/other connections alone, access grants, and past visits do not qualify. Connection status is binary and host-scoped; the same person can be connected to one host and absent from another. Displaying the list is P1 / Must. Future voice participants are a separate room-scoped list under companion REQ-030. | Resolved; snapshot/update consistency, connection-loss detection and multiple-session handling belong to design. |
 
 | ID | Author assumption / interpretation | Status |
 |---|---|---|
@@ -383,6 +415,8 @@ no additional secure-media-erasure or backup-management feature is inferred.
 | General privileges have chat as the first consumer. | REQ-004, REQ-007, REQ-045–046 | U8's general Myster scope is retained as a Should under U9. Additional resource integrations and existing file-access migration are separate delivery decisions; investigate E4 before choosing reuse/migration. |
 | Chat hierarchy and file hierarchy are independent. | REQ-005, REQ-011, REQ-046 | A general privilege model does not merge the content hierarchies or make chat grants confer unrelated file access. |
 | Text chat and live media have separate baselines. | REQ-031; [live-media requirements](voice-video-chat.md#3-requirements) | U11 separates feature balancing. Text chat has no dependency on live media; the live-media baseline imports the existing identity and room requirements. Preserve the same-room relationship, existing priorities, and single ownership of each requirement. Integration design belongs to the requested design stage. |
+| Server connection state differs from room participation and access rights. | REQ-078, REQ-031; companion REQ-030 | U14 adds a P1 / Must server roster based only on active chat connections. It needs neither room-reader tracking, historical membership, configurable access controls nor live-media delivery. Preserve a separate room-scoped voice roster when media is included. Connection tracking and snapshot/update consistency belong to design. |
+| Person icons enhance a usable CID/name roster. | REQ-078–079 | U15 makes icon retrieval a Should. The P1 / Must roster can display CID and name without an icon response. Keep its initial list and connection updates independent of icon availability; image bytes/format negotiation belong to the optional command, not every roster event. |
 | Priorities must not be converted into fixed phases. | All | Design groups work by dependencies/cost and can include convenient Shoulds. Could cross-host chat is not a ban; no core Must requires it. Existing identity/federation is not being redesigned by this spec. |
 | Older join-request work anticipated messaging. | REQ-006, REQ-039 | E3 remains related context; no approval inbox, bots, or webhooks are added implicitly. |
 
@@ -399,6 +433,10 @@ design. A-006–008 and proposed priorities remain visible for review. Deferred
 questions concern optional features. Live-media readiness and its assumptions are
 reported separately in the companion. This status is not user approval, design
 convergence, a schedule, implementation, or test completion.
+
+U14 resolves the new Must roster's product scope in Q-025. Carry its host-specific,
+active-chat-only membership and P1 priority into the existing epic design; technical
+session and synchronization details do not reopen that settled intent.
 
 The next requested stage can be epic design through
 `$myster-design docs/requirements/chat.md` and
@@ -446,3 +484,4 @@ Bounded project plans and implementation follow only when requested.
 | 0.8 — 18 November 2026 | U10/U11 | Corrected the dictated identity abbreviation to CID. Split text chat and live voice/video into separate baselines: REQ-029–030, REQ-032–033, REQ-050–052, and REQ-056–062 moved to `voice-video-chat.md`; REQ-031 remains here. Q-003, Q-012, Q-022, and A-005 moved with live media; shared Q-004/Q-017 remain here. All 74 requirement IDs and their priorities are preserved, each with one owner. Text chat no longer requires live media to satisfy its own baseline. Existing same-room integration remains applicable when media is included. |
 | 0.9 — 18 November 2026 | U12 | Added REQ-075 as an explicit Must for a next-unread button restricted to readable conversations. Added REQ-076 as an explicit Could for excluding selected conversations from that navigation. The Must does not depend on ignoring, configurable access controls, or private conversations. A-008 records the proposed current-host scope; traversal order and unread-set boundaries remain design choices. Existing IDs and priorities are retained. |
 | 0.10 — 18 November 2026 | U13 | Added REQ-077 as an explicit Should: each message and conversation has a stable UUID so `myster://` URLs can link to the exact target. Includes replies and optional private conversations when present. UUID version and URL syntax remain design choices. REQ-036's existing room-URL Must and all prior IDs/priorities are retained. |
+| 0.11 — 5 December 2026 | U14/U15 | Added REQ-078 as an explicit P1 / Must for displaying each server's currently chat-connected people. A command returns the complete list; connect/disconnect events carry person objects with CID and name, as do list entries. Resolved Q-025: only an open chat connection qualifies; access grants, historical visitors and other service connections alone do not. Status is binary and host-scoped, with no global Myster availability state. Text-room selection is independent; companion REQ-030 retains room-scoped voice participation. Added REQ-079 as an explicit Should for a separate person-icon command: requested square size up to 128 pixels, 32-bit image data, client-understood formats, usually PNG. REQ-031's text/media independence and all existing IDs/priorities are preserved. |
