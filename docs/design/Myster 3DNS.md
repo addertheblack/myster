@@ -108,6 +108,10 @@ Represented in JSON form (as a MessagePak structure), the response looks like:
 
 The exact group contains zero or one candidate. Left and right each contain at most the clamped per-side limit. Responses are bounded to 16 KiB, addresses must be literal IP values with ports in `1..65535`, and malformed candidate groups reject the response. Candidate CIDs are intentionally absent from the wire format.
 
+The [IPv6 design](ipv6.md#peer-exchange) keeps one endpoint per candidate. When both families
+are available, return the family used for the request. Otherwise return the sole available
+family. The receiving client skips unsupported routes and learns alternates through server stats.
+
 Returning multiple results is preferred over returning a single closest node. This improves robustness in the presence of node failure, stale information, or malicious responses. If one candidate fails, the caller can immediately try another without restarting the lookup process.
 
 Because the protocol is transaction-based and idempotent, requests can be retried safely. This is important for UDP reliability and aligns with Myster’s existing networking model.

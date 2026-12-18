@@ -35,22 +35,23 @@ public class FileListerThread extends MysterThread {
     private final Optional<PublicKey> expectedKey;
     private final ItemListListener listener;
     private final Sayable msg;
-    private final String ip;
+    private final MysterAddress address;
     private final MysterType type;
     private final LookupTypeDescription lookup;
 
+    /** Lists files at the resolved address captured when the user selected the type. */
     public FileListerThread(MysterStream stream,
                             Optional<PublicKey> expectedKey,
                             ItemListListener listener,
                             Sayable msg,
-                            String ip,
+                            MysterAddress address,
                             MysterType type,
                             LookupTypeDescription lookup) {
         this.stream = stream;
         this.expectedKey = expectedKey;
         this.listener = listener;
         this.msg = msg;
-        this.ip = ip;
+        this.address = address;
         this.type = type;
         this.lookup = lookup;
     }
@@ -62,7 +63,7 @@ public class FileListerThread extends MysterThread {
         }
 
         try {
-            ParamBuilder params = new ParamBuilder(MysterAddress.createMysterAddress(ip));
+            ParamBuilder params = new ParamBuilder(address);
 
             if (expectedKey.isPresent()) {
                 params = params.withExpectedServerPublicKey(expectedKey.get());

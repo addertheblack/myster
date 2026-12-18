@@ -10,106 +10,115 @@
 
 package com.myster.net;
 
+import javax.swing.SwingUtilities;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 
 /**
- * Represents the address of a MysterServer. The server may not be up.
+ * A resolved server IP and port. Equality and hashing use the numeric address and
+ * port, independent of the spelling or hostname used to obtain them. IPv4-mapped
+ * IPv6 addresses share the corresponding IPv4 key.
  */
 public class MysterAddress {
-    private InetAddress fullAddress;
+    private static final byte[] MAPPED_PREFIX = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1 };
 
-    private int port;
-
-    /** Default Myster server TCP port used when address text omits an explicit port. */
+    /** Myster service port used when address text omits an explicit port. */
     public static final int DEFAULT_PORT = 6669;
 
-    /**
-     * Builds a MysterAddress based on this String. The string should be of format : ip:port. If the
-     * host name is invalid or the string is badly formated an UnknownHostException is thrown.
-     * <p>
-     * WARNING: MAY BLOCK ON IO (DNS) FOR A LOOONNNNNGGG TIME!
-     * @return 
-     * 
-     * @see java.net.UnknownHostException
-     */
-    public static MysterAddress createMysterAddress(String s) throws UnknownHostException {
-        String ip = s;
-        int port = DEFAULT_PORT;
+    private final InetAddress fullAddress;
+    private final int port;
 
-        if (s.lastIndexOf(":") != -1) {
-            String portstr = s.substring(s.indexOf(":") + 1);
-            try {
-                port = Integer.parseInt(portstr); //need some checks here.
-            } catch (NumberFormatException _) {
-                throw new UnknownHostException("Port value is not a number: " + s);
-            }
-            ip = s.substring(0, s.indexOf(":"));
+    /**
+     * Parses an IP literal or resolves a hostname, with an optional port from 1 to 65535.
+     * Bare IPv6 uses the default port. For a custom port use e.g. [2001:db8::1]:7000.
+     * IP literals need no DNS. Resolve hostnames off the Swing event thread.
+     *
+     * @throws UnknownHostException if the input is malformed, the IPv6 address needs
+     *         interface scope, or a hostname is supplied on the event thread or fails to resolve
+     * @see MysterAddressStringParser#parse(String)
+     */
+    public static MysterAddress createMysterAddress(String text) throws UnknownHostException {
+        var parsed = MysterAddressStringParser.parse(text)
+                .orElseThrow(() -> new UnknownHostException("Invalid Myster address: " + text));
+
+        InetAddress address = parsed.resolve();
+        if (address instanceof Inet6Address && address.isLinkLocalAddress()) {
+            throw new UnknownHostException("IPv6 link-local address requires an interface: " + text);
         }
-        
-        return new MysterAddress(InetAddress.getByName(ip), port);
-    }
-    
 
-    /**
-     * Constructs a MysterAddres object by using an InetAddress. Assumes the default port is the
-     * Myster's default port (usually 6669).
-     */
-    public MysterAddress(InetAddress i) {
-        this(i, DEFAULT_PORT);
+        return new MysterAddress(address, parsed.port());
+    }
+
+    /** Uses the default Myster service port. */
+    public MysterAddress(InetAddress address) {
+        this(address, DEFAULT_PORT);
     }
 
     /**
-     * Constructs a MysterAddres object by using an InetAddress.
+     * Constructs an address from an already resolved IP and port without performing DNS.
+     *
+     * @throws IllegalArgumentException if the port exceeds 65535
      */
-    public MysterAddress(InetAddress i, int port) { //should throw a runtime
-        fullAddress = i;
-        this.port = port; //need some checks here
-
-        if (port > 0xFFFF)
+    public MysterAddress(InetAddress address, int port) {
+        if (port > 0xFFFF) {
             throw new IllegalArgumentException("Port is out of range -> " + port);
-    }
-    
-    /**
-     * Returns the IP address associated with this object in textual presentation.
-     * 
-     * @return the raw IP address in a string format.
-     */
-    public String getIP() {
-        return fullAddress.getHostAddress();
+        }
+
+        fullAddress = normalize(address);
+        this.port = port;
     }
 
-    /**
-     * Returns the address associated with this object.
-     * 
-     * @return the address in InetAddres format
-     */
+    private static InetAddress normalize(InetAddress address) {
+        if (address instanceof Inet6Address ipv6) {
+            byte[] bytes = ipv6.getAddress();
+
+            if (Arrays.equals(bytes, 0, MAPPED_PREFIX.length, MAPPED_PREFIX, 0, MAPPED_PREFIX.length)) {
+                // The last four bytes of a mapped address are the IPv4 octets.
+                String literal = Byte.toUnsignedInt(bytes[12]) + "."
+                        + Byte.toUnsignedInt(bytes[13]) + "."
+                        + Byte.toUnsignedInt(bytes[14]) + "."
+                        + Byte.toUnsignedInt(bytes[15]);
+                return Inet4Address.ofLiteral(literal);
+            }
+        }
+
+        return address;
+    }
+
+    /** Canonical numeric IP with no brackets or port. */
+    public String getIP() {
+        return MysterAddressStringParser.numericIp(fullAddress);
+    }
+
     public InetAddress getInetAddress() {
         return fullAddress;
     }
 
-    /**
-     * Returns the port associated with this object.
-     * 
-     * @return the port.
-     */
     public int getPort() {
         return port;
     }
 
+    /** Copyable numeric address including the port, even when it is the default. */
+    public String toStringWithPort() {
+        return MysterAddressStringParser.formatWithPort(getIP(), port);
+    }
+
+    /** Canonical saved and wire text. Omit port 6669 and bracket IPv6 when a port is present. */
+    @Override
     public String toString() {
-        return (port != DEFAULT_PORT ? getIP() + ":" + port : getIP());
+        return MysterAddressStringParser.format(getIP(), port);
     }
 
-    public boolean equals(Object aa) {
-        if (!(aa instanceof MysterAddress))
-            return false;
-        MysterAddress a = (MysterAddress) aa;
-        if (fullAddress.equals(a.fullAddress) && (port == a.port))
-            return true;
-        return false;
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof MysterAddress address
+                && port == address.port && fullAddress.equals(address.fullAddress);
     }
 
+    @Override
     public int hashCode() {
         return fullAddress.hashCode() ^ port;
     }

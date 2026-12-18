@@ -2,17 +2,23 @@ package com.general.net;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import com.general.thread.AsyncContext;
 import com.general.thread.PromiseFuture;
@@ -21,6 +27,48 @@ import com.general.thread.PromiseFuture;
  * Test of {@link AsyncDatagramSocket}.
  */
 public class TestAsyncDatagramSocket {
+
+    @Test
+    @Timeout(15)
+    void wildcardSocketExchangesIpv4AndIpv6PacketsOnOnePort() throws Exception {
+        var ipv4 = InetAddress.ofLiteral("127.0.0.1");
+        var ipv6 = InetAddress.ofLiteral("::1");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv4) != null, "IPv4 loopback unavailable");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv6) != null, "IPv6 loopback unavailable");
+
+        var received = new LinkedBlockingQueue<ImmutableDatagramPacket>();
+        var server = new AsyncDatagramSocket(0);
+        try {
+            server.setPortListener(received::add);
+            while (server.getUsedPort() == -1) {
+                Thread.sleep(10);
+            }
+            int port = server.getUsedPort();
+            assertTrue(port > 0, "UDP wildcard bind failed");
+
+            for (var address : new InetAddress[] { ipv4, ipv6 }) {
+                try (var client = new DatagramSocket(new InetSocketAddress(address, 0))) {
+                    client.setSoTimeout(3000);
+                    byte[] payload = address.getAddress();
+                    client.send(new DatagramPacket(payload, payload.length, address, port));
+
+                    var request = received.poll(3, TimeUnit.SECONDS);
+                    assertNotNull(request, "Missing request from " + address);
+                    assertEquals(client.getLocalSocketAddress(), request.getSocketAddress());
+                    assertArrayEquals(payload, request.getData());
+
+                    server.sendPacket(request);
+                    var reply = new DatagramPacket(new byte[payload.length], payload.length);
+                    client.receive(reply);
+                    assertEquals(new InetSocketAddress(address, port), reply.getSocketAddress());
+                    assertEquals(payload.length, reply.getLength());
+                    assertArrayEquals(payload, reply.getData());
+                }
+            }
+        } finally {
+            server.close();
+        }
+    }
 
     /**
      * We're testing the following scenario:

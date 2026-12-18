@@ -22,6 +22,7 @@ import java.util.prefs.Preferences;
 import com.general.events.NewGenericDispatcher;
 import com.myster.cid.ServerCid;
 import com.myster.net.MysterAddress;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.client.PingResponse;
 import com.myster.net.server.ServerUtils;
 import com.myster.threedns.ThreeDnsFingerEntry;
@@ -375,7 +376,7 @@ public class Tracker {
                     MysterAddress address = server.getBestAddress()
                             .filter(upAddresses::contains)
                             .orElse(upAddresses.getFirst());
-                    if (address.getPort() <= 0 || address.getPort() > 0xFFFF) {
+                    if (!MysterAddressStringParser.isPortValid(address.getPort())) {
                         return Optional.empty();
                     }
                     return Optional.of(new ThreeDnsAddressCandidate(identity, address));

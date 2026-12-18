@@ -9,6 +9,7 @@ import java.util.Optional;
 import com.myster.cid.ServerCid;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.threedns.ThreeDnsAddressCandidateSet;
@@ -110,7 +111,7 @@ public class FindClosestDatagramServer implements TransactionProtocol {
                     MysterAddress address = server.getBestAddress()
                             .filter(upAddresses::contains)
                             .orElse(upAddresses.getFirst());
-                    if (address.getPort() <= 0 || address.getPort() > 0xFFFF) {
+                    if (!MysterAddressStringParser.isPortValid(address.getPort())) {
                         return Optional.empty();
                     }
                     return Optional.of(new WireCandidate(identity, address));

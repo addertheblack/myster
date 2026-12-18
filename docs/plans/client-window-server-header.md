@@ -1,5 +1,7 @@
 # Client Window Server Header
 
+> **Related plan:** [IPv6 address parsing and formatting](./ipv6-endpoints.md) — follow-up: shares the explicit-port address formatter with the picker.
+
 Implemented; see the [implementation summary](../impl_summary/client-window-server-header.md)
 for verification and remaining desktop smoke checks.
 

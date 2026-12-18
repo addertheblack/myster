@@ -14,10 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -44,6 +41,7 @@ import com.myster.transaction.TransactionProtocol;
 
 public class ServerFacade {
     private static final Logger log = Logger.getLogger(ServerFacade.class.getName());
+    private static final int MAX_CONNECTION_WORKERS = 120;
 
     private boolean inited = true;
 
@@ -57,7 +55,7 @@ public class ServerFacade {
     private final DatagramProtocolManager datagramManager;
     private final TransactionManager transactionManager;
     private final ExecutorService operatorExecutor;
-    private final ThreadPoolExecutor connectionExecutor;
+    private final ExecutorService connectionExecutor;
     private final Set<Socket> acceptedConnections = ConcurrentHashMap.newKeySet();
     private volatile boolean networkingStopped;
     private final Identity identity;
@@ -88,9 +86,8 @@ public class ServerFacade {
         this.accessListReader = accessListReader;
         this.serverDispatcher = serverDispatcher;
         this.operatorExecutor = Executors.newVirtualThreadPerTaskExecutor();
-        this.connectionExecutor = new ThreadPoolExecutor(0, 120, 0, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(), Thread.ofVirtual().factory());
-//        connectionExecutor.allowCoreThreadTimeOut(true);
+        this.connectionExecutor = Executors.newFixedThreadPool(MAX_CONNECTION_WORKERS,
+                                                               Thread.ofVirtual().factory());
         
         transferQueue = new ServerQueue(preferences);
         

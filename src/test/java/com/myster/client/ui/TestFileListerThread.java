@@ -9,6 +9,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.net.InetAddress;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
 import java.util.Optional;
@@ -38,16 +39,18 @@ class TestFileListerThread {
         var stream=mock(MysterStream.class);
         when(stream.makeStreamConnection(any(ParamBuilder.class))).thenReturn(socket);
         var listener=mock(FileListerThread.ItemListListener.class);
-        new FileListerThread(stream,Optional.of(key),listener,_ -> {},"127.0.0.1",type,_ -> "type").run();
+        var address = new MysterAddress(InetAddress.ofLiteral("2001:db8::1"), 7000);
+        new FileListerThread(stream, Optional.of(key), listener, _ -> {}, address, type, _ -> "type").run();
         for (int i = 0; i < 3; i++) SwingUtilities.invokeAndWait(() -> {});
         verify(listener).finish();
         verify(listener,never()).failed(any());
         var params=ArgumentCaptor.forClass(ParamBuilder.class);
         verify(stream).makeStreamConnection(params.capture());
+        assertSame(address, params.getValue().getAddress().orElseThrow());
         assertEquals(Optional.of(key),params.getValue().getExpectedServerPublicKey());
         var failed=mock(FileListerThread.ItemListListener.class);
         when(stream.makeStreamConnection(any(ParamBuilder.class))).thenThrow(new IOException("wrong key"));
-        new FileListerThread(stream,Optional.of(key),failed,_ -> {},"127.0.0.1",type,_ -> "type").run();
+        new FileListerThread(stream, Optional.of(key), failed, _ -> {}, address, type, _ -> "type").run();
         for (int i = 0; i < 3; i++) SwingUtilities.invokeAndWait(() -> {});
         verify(failed).failed(any(IOException.class));
         verify(failed,never()).finish();
@@ -76,7 +79,7 @@ class TestFileListerThread {
                     new MysterDataOutputStream(new ByteArrayOutputStream())));
             when(stream.makeStreamConnection(any(ParamBuilder.class))).thenReturn(socket);
             var worker = new FileListerThread(stream, Optional.of(key), listener, messages,
-                    "127.0.0.1", type, _ -> "type");
+                    MysterAddress.createMysterAddress("127.0.0.1"), type, _ -> "type");
             worker.start();
             try {
                 output.writeByte(1);

@@ -7,11 +7,14 @@
 
 package com.myster.server.ui;
 
+import java.util.Optional;
+
 import com.general.mclist.AbstractMCListItemInterface;
 import com.general.mclist.Sortable;
 import com.general.mclist.SortableByte;
 import com.general.mclist.SortableString;
 import com.general.util.Util;
+import com.myster.net.MysterAddress;
 import com.myster.net.server.DownloadInfo;
 import com.myster.net.stream.client.msdownload.MultiSourceUtils;
 import com.myster.server.event.ServerDownloadDispatcher;
@@ -23,7 +26,8 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
 
     private DownloadInfo info;
 
-    private String user = "??";
+    private final Optional<MysterAddress> address;
+    private final SortableString user;
 
     private int status = LIMBO;
 
@@ -41,14 +45,17 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
 
     private final static int ABORTED = 5;
 
-    private SortableString doneUser, doneFileName;
+    private SortableString doneFileName;
 
     private SortableByte doneSize, doneProgress;
 
     private SortableRate doneRate;
 
-    public DownloadMCListItem(ServerDownloadDispatcher d) {
+    /** A null event address leaves the row visible without a Browse or Message target. */
+    public DownloadMCListItem(ServerDownloadDispatcher d, MysterAddress address) {
         dispatcher = d;
+        this.address = Optional.ofNullable(address);
+        user = new SortableString(this.address.map(MysterAddress::toString).orElse("?"));
         d.addServerDownloadListener(new DownloadEventHandler());
     }
 
@@ -66,7 +73,7 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
         if (isDone()) {
             switch (i) {
             case 0:
-                return doneUser;
+                return user;
             case 1:
                 return doneFileName;
             case 2:
@@ -81,7 +88,7 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
         } else if (info == null) {
             switch (i) {
             case 0:
-                return new SortableString(user);
+                return user;
             case 1:
                 return new SortableString("?");
             case 2:
@@ -96,7 +103,7 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
         } else {
             switch (i) {
             case 0:
-                return new SortableString(user);
+                return user;
             case 1:
                 return new SortableString(info.getFileName());
             case 2:
@@ -128,12 +135,9 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
         return false;//buh
     }
 
-    public void setUser(String s) {
-        user = s;
-    }
-
-    public String getAddress() {
-        return user;
+    /** The original peer address, if supplied by the connection event. */
+    public Optional<MysterAddress> getAddress() {
+        return address;
     }
 
     private synchronized void done() { //needs to be synchronized with
@@ -145,7 +149,6 @@ public class DownloadMCListItem extends AbstractMCListItemInterface<ServerDownlo
         } else {
             setStatus(ABORTED);
         }
-        doneUser = new SortableString(user);
         doneFileName = new SortableString(info.getFileName());
         doneRate = new SortableRate(status == DONE_NO_ERROR ? SortableRate.DONE
                 : SortableRate.ABORTED);

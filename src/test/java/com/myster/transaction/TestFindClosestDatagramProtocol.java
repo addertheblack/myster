@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.net.InetAddress;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
@@ -71,6 +72,28 @@ class TestFindClosestDatagramProtocol {
         assertEquals(List.of(left), decoded.left().stream().map(c -> c.identity()).toList());
         assertEquals(leftAddress, decoded.left().getFirst().address());
         assertTrue(decoded.right().isEmpty());
+    }
+
+    @Test
+    void ipv4RequestPreservesIpv6ExactAddressAndSeparatePort() throws Exception {
+        var exact = new PublicKeyIdentity(exactKey.getPublic());
+        var left = new PublicKeyIdentity(leftKey.getPublic());
+        var ipv6 = new MysterAddress(InetAddress.ofLiteral("2001:db8::1"), 7000);
+        var ipv4 = new MysterAddress(InetAddress.ofLiteral("192.0.2.1"));
+        var pool = poolWith(new IdentityNeighborSet(Optional.of(exact), List.of(left), List.of()),
+                            exact, ipv6, left, ipv4);
+        var client = new FindClosestDatagramClient(ServerCid.fromPublicKey(exactKey.getPublic()), 2);
+        var replies = new ArrayList<Transaction>();
+
+        new FindClosestDatagramServer(pool).transactionReceived(replies::add,
+                request(client.getDataForOutgoingPacket()), null);
+
+        var response = MessagePak.fromBytes(replies.getFirst().getData());
+        assertEquals("2001:db8::1", response.getString("/exact/ip").orElseThrow());
+        assertEquals(7000, response.getInt("/exact/port").orElseThrow());
+        var decoded = client.getObjectFromTransaction(replies.getFirst());
+        assertEquals(ipv6, decoded.exact().orElseThrow().address());
+        assertEquals(ipv4, decoded.left().getFirst().address());
     }
 
     @Test

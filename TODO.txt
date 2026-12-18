@@ -27,6 +27,65 @@
         - Consider chat and other general-connectivity features separately; their relay and
           presence requirements are broader than the single-type file-sharing case.
 - Add reverse connection protocol.
+- Require full operation, discovery, search and downloads in IPv4-only, IPv6-only
+  and dual-stack modes. Coordinate the protocol upgrade across all peers and onramps.
+  See docs/design/ipv6.md and docs/design/ipv6-decisions.md.
+    - Later. Review direct MysterAddress(InetAddress, int) port validation.
+      Text input now requires 1–65535. Check callers for zero or negative sentinel
+      values before tightening the typed constructor. See docs/impl_summary/ipv6-endpoints.md.
+    - P2. Fix TCP Top Ten to match UDP's one best address per server (D-007).
+      Apply TCP's private-type access check to UDP. Share selection and list encoding.
+      Compare both responses for equal inputs, including nonmembers and dual-stack peers.
+      Filter wildcards from discovery replies before publication. Return one address
+      per server in Top Ten and 3DNS. Prefer the incoming family when both exist and otherwise return
+      the sole available family. Skip unsupported results locally in mixed lists.
+      Test that a malformed Top Ten address fails with UnknownHostException at
+      conversion and that the other entries still work. In 3DNS, parse the /ip field
+      as a numeric IP without DNS and reject malformed IPs and ports as bad packets.
+      Keep TCP and UDP 101 one-way. Use the same stats card for 101 replies and
+      both directions of UDP 102, including minimal replies. Require the sender's
+      listening /Port (int), the actual target /Destination (String) and the sender's
+      own /publicAddresses (String[]) on the wire. Each string represents one
+      MysterAddress. Include both families when known or [] when none are known.
+      See D-003 and D-008 through D-010.
+      Preserve the tracker fallback to port 6669 for missing, mistyped or out-of-range
+      /Port fields in replies. Exercise the fallback through the 101 and 102 codecs.
+      Normalize IPv4-mapped addresses and filter out LAN and other special-purpose
+      addresses before recording /Destination or UPnP observations, advertising our
+      /publicAddresses or probing entries received from peers. Test excluded ranges,
+      mixed arrays and repeated LAN exchanges without disrupting local discovery.
+      Test IPv4 and IPv6 multicast. Never learn, advertise or probe multicast groups
+      as peer addresses. Keep multicast working for mDNS discovery.
+      Never publish an outbound UDP mapping as a verified listener.
+      Fix stats port correction and cleanup so a verified external port survives a
+      different local /Port. Test double NAT and distinguish discovery-only port 6669.
+      Fix MysterTypeServerList.getTop(x), which ignores x. Count each returned server
+      once. Test exact and neighboring 3DNS matches for both request families.
+    - P3. Keep the wildcard bindings. Check IPv6-only startup, replace the hardcoded
+      127.0.0.1 in MysterLinkService and verify failed port changes preserve service.
+      Exercise ping, stats, TLS and file transfer on Linux, macOS and Windows.
+    - P4. Verify the bootstrap host myster.ddnsgeek.com has reachable IPv6 TCP and UDP
+      service. Try alternate DNS results and test discovery and search with an empty profile.
+      Fix file search completion when the last UDP search fails. The EDT queues TCP
+      fallback registration, so searchOver can fire before the fallback starts.
+      After one bootstrap crawl and stats refresh, verify the tracker holds both routes
+      for a reachable dual-stack CID on a dual-stack client, and only the supported
+      family on each single-stack client. Start once over IPv4 and once over IPv6.
+    - P5. Separate IPv4 subnet ping from mDNS interface selection. Fix LAN classification,
+      replace address string concatenation in MysterMdnsDiscovery with direct
+      MysterAddress construction for every usable record and retain link-local scope.
+      Validate the advertised mDNS port independently and skip records outside 1–65535.
+      Include the interface index in MysterAddress.equals() and hashCode() for IPv6
+      link-local addresses. Today fe80::1 on two interfaces collapses to one HashSet entry.
+      Keep IPv4 mass ping even when mDNS starts successfully. Test ASUS Wi-Fi between
+      wireless clients and across wired/wireless links. Compare IPv4 and IPv6 mDNS
+      against direct connectivity. Resolve IPv6-only discovery if mDNS is blocked.
+      Require automatic LAN discovery and full LAN operation in all three modes. With
+      internet disconnected and empty profiles, verify peers find each other, search,
+      browse, download and resume in both directions. Check rejoin and deduplication.
+    - P6. Run the entire client and server scenario in all three modes on separate
+      machines. Include interrupted downloads, restart, resume, dual-stack fallback
+      in both directions and both stats operations across upgraded peers.
 - Split off concurrency library from Myster and publish to Maven.
 - Fix naming — probably want to use myster.org and not the current com.myster etc....
 - Audit and enforce access controls on all Myster endpoints:
@@ -49,6 +108,9 @@
     - Prevent UDP reflection and packet amplification (don't be a vector for attacks on others).
     - Add general per-IP rate limiting across server requests, beyond invitation password checks.
     - Bound aggregate request rates, concurrent connections, expensive work, and response bandwidth.
+    - Bound the queue of accepted TCP sockets in ServerFacade. The 120-worker limit
+      caps active handlers, but waiting sockets can still accumulate. Define overload
+      behavior and test saturation, recovery and shutdown with queued clients.
     - Limit concurrent connections and downloads both globally and per IP, including repeated
       valid requests that never trigger the unknown-protocol limit.
     - Keep rate-limit tracking bounded and expiring so the defence cannot itself exhaust resources.

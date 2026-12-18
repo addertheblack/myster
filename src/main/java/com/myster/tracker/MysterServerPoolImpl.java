@@ -19,7 +19,6 @@ import java.util.prefs.Preferences;
 import com.general.events.NewGenericDispatcher;
 import com.general.thread.PromiseFuture;
 import com.general.thread.PromiseFutures;
-import com.general.util.Util;
 import com.myster.cid.ServerCid;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
@@ -32,10 +31,8 @@ import com.myster.net.stream.server.ServerStats;
 import static com.myster.tracker.MysterServerImplementation.computeNodeNameFromIdentity;
 
 /**
- * Given a string address, it returns a com.myster object. com.myster
- * objects are like little statistics objects. You can get these objects and
- * use these objects from anywhere in the program thanks to the new garbage
- * collector based system.
+ * Shares server statistics by identity and tracks the resolved addresses for each server.
+ * Wildcard addresses cannot identify a peer and are ignored on restoration and discovery.
  */
 public class MysterServerPoolImpl implements MysterServerPool {
     private static final Logger log = Logger.getLogger(MysterServerPoolImpl.class.getName());
@@ -83,17 +80,8 @@ public class MysterServerPoolImpl implements MysterServerPool {
             String[] dirList = preferences.childrenNames();
             for (String nodeName : dirList) {
                 var serverNode = preferences.node(nodeName);
-                
-                Optional<MysterIdentity> identity = MysterServerImplementation.extractIdentity(serverNode, nodeName);
-                if (identity.isEmpty() ) { 
-                    serverNode.removeNode();
-                    continue;
-                }
-                
-                MysterServerImplementation mysterip = create(serverNode, identity.get());
-                hardLinks.add(mysterip);
-                
-                addAddressesToIdentityTracker(serverNode, mysterip.getIdentity());
+
+                restoreMysterServer(nodeName, serverNode);
             }
         } catch (BackingStoreException _) {
             // ignore
@@ -102,15 +90,31 @@ public class MysterServerPoolImpl implements MysterServerPool {
         log.info("Loaded IPPool");
     }
 
+    private void restoreMysterServer(String nodeName, Preferences serverNode) throws BackingStoreException {
+        var addresses = MysterServerImplementation.extractAddresses(serverNode);
+        var identity = MysterServerImplementation.extractIdentity(serverNode, nodeName, addresses);
+
+        if (identity.isEmpty() ) {
+            serverNode.removeNode();
+            return;
+        }
+
+        var server = new MysterServerImplementation(serverNode, identityTracker, identity.get());
+        addToDataStructures(server);
+        hardLinks.add(server);
+
+        addresses.forEach(address -> identityTracker.addIdentity(server.getIdentity(), address));
+    }
+
     public void clearHardLinks() {
         hardLinks.clear();
     }
-    
+
     public synchronized void startRefreshTimer() {
         if(task != null) {
             task.cancel();
         }
-        
+
         task = new TimerTask() {
             @Override
             public void run() {
@@ -139,14 +143,14 @@ public class MysterServerPoolImpl implements MysterServerPool {
     public Optional<MysterIdentity> lookupIdentityFromName(ExternalName externalName) {
         return identityTracker.getIdentityFromExternalName(externalName);
     }
-    
+
     @Override
     public Optional<PublicKey> lookupIdentityFromCid(ServerCid cid) {
         var identity = identityTracker.getIdentityFromCid(cid);
         if (identity.isEmpty()) {
             return Optional.empty();
         }
-        
+
         return identity
                 .filter(PublicKeyIdentity.class::isInstance)
                 .map(PublicKeyIdentity.class::cast)
@@ -173,7 +177,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
     public synchronized void addPoolListener(MysterPoolListener serverListener) {
         dispatcher.addListener(serverListener);
     }
-    
+
     @Override
     public void removePoolListener(MysterPoolListener serverListener) {
         throw new IllegalStateException();
@@ -191,6 +195,10 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     private void suggestAddress(MysterAddress address,
                                 Optional<PublicKeyIdentity> expectedIdentity) {
+        if (address.getInetAddress().isAnyLocalAddress()) {
+            return;
+        }
+
         Optional<MysterIdentity> identity = identityTracker.getIdentity(address);
 
         boolean knownIdentityMatchesHint = expectedIdentity.isEmpty()
@@ -206,7 +214,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
             }
         }
 
-        if (deadCache.isDeadAddress(address) || address.getIP().equals("0.0.0.0") || address.getIP().equals("")) {
+        if (deadCache.isDeadAddress(address)) {
             return;
         }
         
@@ -219,7 +227,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     @Override
     public synchronized PromiseFuture<MysterServer> resolveServer(MysterAddress address) {
-        if (address.getIP().equals("0.0.0.0") || address.getIP().isEmpty()) {
+        if (address.getInetAddress().isAnyLocalAddress()) {
             return PromiseFuture.newPromiseFutureException(
                     new IOException("Address cannot identify a remote server"));
         }
@@ -477,20 +485,6 @@ public class MysterServerPoolImpl implements MysterServerPool {
         return Math.min(perSideLimit, MAX_NEIGHBORS_PER_SIDE);
     }
     
-    private MysterServerImplementation create(Preferences node,
-                                              MysterIdentity identity) {
-        var server = new MysterServerImplementation(node, identityTracker, identity);
-        addToDataStructures(server);
-
-        addAddressesToIdentityTracker(node, identity);
-
-        return server;
-    }
-
-    private void addAddressesToIdentityTracker(Preferences node, MysterIdentity identity) {
-        extractAddresses(node).forEach(a -> identityTracker.addIdentity(identity, a));
-    }
-
     private synchronized MysterServerImplementation create(Preferences prefs,
                                                            MessagePak serverStats,
                                                            MysterIdentity identity,
@@ -522,24 +516,6 @@ public class MysterServerPoolImpl implements MysterServerPool {
         } catch (BackingStoreException _) {
             log.info("Could not delete MysterIP pref node for " + identity.toString());
         }
-    }
-
-    private static List<MysterAddress> extractAddresses(Preferences serverNode) {
-        String[] addresses = serverNode.get(MysterServerImplementation.ADDRESSES, "").split(" ");
-        List<Optional<MysterAddress>> unfiltered =
-                Util.map(Arrays.asList(addresses), addressString -> {
-                    if (addressString.isBlank()) {
-                       return  Optional.empty();
-                    }
-                    
-                    try {
-                        return Optional.of(MysterAddress.createMysterAddress(addressString));
-                    } catch (UnknownHostException _) {
-                        return Optional.empty();
-                    }
-                });
-
-        return Util.map(Util.filter(unfiltered, a -> a.isPresent()), a -> a.get());
     }
 
     @Override

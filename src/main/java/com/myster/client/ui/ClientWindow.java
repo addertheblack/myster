@@ -1027,8 +1027,7 @@ public class ClientWindow extends MysterFrame implements Sayable {
             }
         }
 
-        String ip = serverAddress.getIP();
-        setHeaderText(serverAddressField, (ip.contains(":") ? "[" + ip + "]" : ip) + ":" + serverAddress.getPort());
+        setHeaderText(serverAddressField, serverAddress.toStringWithPort());
 
         String fallback = serverAddress.getInetAddress().isLoopbackAddress() ? "myself" : serverAddress.toString();
         String name = serverNameField.getText();
@@ -1286,7 +1285,7 @@ public class ClientWindow extends MysterFrame implements Sayable {
                                                     }
                                               },
                                               this::say,
-                                              getCurrentIP().toString(),
+                                              getCurrentIP(),
                                               getCurrentType(),
                                               t -> typeDescriptionList.get(t)
                                                       .map(TypeDescription::getDescription)

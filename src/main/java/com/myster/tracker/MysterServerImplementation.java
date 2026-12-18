@@ -13,6 +13,7 @@
 package com.myster.tracker;
 
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -26,6 +27,7 @@ import com.myster.mml.MMLException;
 import com.myster.mml.MessagePak;
 import com.myster.mml.RobustMML;
 import com.myster.net.MysterAddress;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.ServerDescriptionUtils;
 import com.myster.net.stream.server.ServerStats;
 import com.myster.type.MysterType;
@@ -127,6 +129,7 @@ class MysterServerImplementation {
         refreshStats(this, serverStats, address);
     }
 
+    /** Uses the advertised port from a decoded stats reply, with the default as a fallback. */
     public static MysterAddress extractCorrectedAddress(MessagePak serverStats,
                                                         MysterAddress addressIn) {
         int port = extractPort(serverStats);
@@ -185,10 +188,37 @@ class MysterServerImplementation {
     }
 
     private static int extractPort(MessagePak serverStats) {
-        return serverStats.getInt(ServerStats.PORT).orElse(MysterGlobals.DEFAULT_SERVER_PORT);
+        return serverStats.getInt(ServerStats.PORT)
+                .filter(MysterAddressStringParser::isPortValid)
+                .orElse(MysterGlobals.DEFAULT_SERVER_PORT);
     }
 
-    static Optional<MysterIdentity> extractIdentity(Preferences serverPrefs, String md5HashOfIdentity) {
+    /** Restores usable peers independently. A bad token must not hide valid siblings. */
+    static List<MysterAddress> extractAddresses(Preferences serverPrefs) {
+        List<MysterAddress> addresses = new ArrayList<>();
+        for (String token : serverPrefs.get(ADDRESSES, "").split(" ")) {
+            if (token.isBlank()) {
+                continue;
+            }
+
+            try {
+                var address = MysterAddress.createMysterAddress(token);
+
+                if (!address.getInetAddress().isAnyLocalAddress()) {
+                    addresses.add(address);
+                }
+            } catch (UnknownHostException ignored) {
+                // Leave unreadable entries on disk until the next normal save.
+            }
+        }
+
+        return addresses;
+    }
+
+    /** Validates a saved public key or uses the first usable address for an anonymous server. */
+    static Optional<MysterIdentity> extractIdentity(Preferences serverPrefs,
+                                                    String md5HashOfIdentity,
+                                                    List<MysterAddress> addresses) {
         var publicKeyAsString =
                 serverPrefs.get(MysterServerImplementation.IDENTITY_PUBLIC_KEY, null);
         if (publicKeyAsString != null) {
@@ -209,25 +239,9 @@ class MysterServerImplementation {
             return identityPublicKey.<MysterIdentity> map(PublicKeyIdentity::new);
         }
         
-        String concatAddresses = serverPrefs.get(MysterServerImplementation.ADDRESSES, null);
-        if (concatAddresses == null) {
-            return Optional.empty();
-        }
-
-        String[] addresses = concatAddresses.split(" ");
-
-        if (addresses.length > 0) {
-            try {
-                return Optional.of(new MysterAddressIdentity(MysterAddress
-                        .createMysterAddress(addresses[0])));
-            } catch (UnknownHostException ex) {
-                return Optional.empty();
-            }
-        }
-
-        return Optional.empty();
+        return addresses.stream().findFirst().map(MysterAddressIdentity::new);
     }
-    
+
     private void createNewMysterServerImpl(double s,
                                            int tu,
                                            int td,

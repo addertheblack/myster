@@ -14,6 +14,7 @@ package com.myster.search;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -279,9 +280,13 @@ public class MysterSearch {
         if (endFlag)
             return;
 
-        // ADD_TOP_TEN
-        UdpTopTen  udpTopTenListener = new UdpTopTen(ipQueue);
-        PromiseFuture<String[]> topTenFuture = protocol.getDatagram().getTopServers(new ParamBuilder(address), type).addCallListener(udpTopTenListener);
+        UdpTopTen udpTopTenListener = new UdpTopTen(ipQueue);
+        PromiseFuture<List<MysterAddress>> topTenFuture = protocol.getDatagram()
+                .getTopServers(new ParamBuilder(address), type)
+                .mapAsyncInline(addresses -> PromiseFutures.execute(
+                        () -> resolveTopTenAddresses(addresses), MysterClientSocketPool.getExecutorInstance()))
+                .useEdt()
+                .addCallListener(udpTopTenListener);
         udpTopTenListener.setFuture(topTenFuture);
         outStandingFutures.add(topTenFuture);
 
@@ -380,10 +385,10 @@ public class MysterSearch {
         }
 
         if (i <= 4) {
-            String[] lastresort = Tracker.getOnRamps();
+            String[] lastResort = Tracker.getOnRamps();
 
-            for (int j = 0; j < lastresort.length; j++) {
-                addAddressToQueue(queue, lastresort[j]);
+            for (int j = 0; j < lastResort.length; j++) {
+                addAddressToQueue(queue, lastResort[j]);
             }
         }
         
@@ -416,7 +421,7 @@ public class MysterSearch {
 
         CancellableCallableRemover<MysterAddress> callListener = new CancellableCallableRemover<MysterAddress>() {
             public void handleResult(MysterAddress result) {
-                queue.addIP( result);
+                queue.addIP(result);
                 processNewAddresses(queue);
             }
         };
@@ -553,7 +558,19 @@ public class MysterSearch {
 
     }
 
-    private class UdpTopTen extends CancellableCallableRemover<String[]> {
+    private static List<MysterAddress> resolveTopTenAddresses(String[] entries) {
+        List<MysterAddress> addresses = new ArrayList<>(entries.length);
+        for (String entry : entries) {
+            try {
+                addresses.add(MysterAddress.createMysterAddress(entry));
+            } catch (UnknownHostException ignored) {
+                // An unusable entry should not discard the rest of the reply.
+            }
+        }
+        return addresses;
+    }
+
+    private class UdpTopTen extends CancellableCallableRemover<List<MysterAddress>> {
         private final IPQueue ipQueue;
 
         private UdpTopTen(IPQueue ipQueue) {
@@ -561,21 +578,10 @@ public class MysterSearch {
             this.ipQueue = ipQueue;
         }
 
-        public void handleResult(String[] addresses) {
-
-            /*
-             * We go through the list of returned addresses and first try to make a MysterAddress
-             * without doing a host lookup then, if it can't, send it off to do a host lookup
-             * asynchronously.
-             */
-            for (int i = 0; i < addresses.length; i++) {
-                try {
-                    MysterAddress mysterAddress = MysterAddress.createMysterAddress(addresses[i]);
-                    ipQueue.addIP(mysterAddress);
-                    tracker.addIp(mysterAddress);
-                } catch (UnknownHostException exception) {
-                    addAddressToQueue(ipQueue, addresses[i]);
-                }
+        public void handleResult(List<MysterAddress> addresses) {
+            for (MysterAddress address : addresses) {
+                ipQueue.addIP(address);
+                tracker.addIp(address);
             }
 
             processNewAddresses(ipQueue);

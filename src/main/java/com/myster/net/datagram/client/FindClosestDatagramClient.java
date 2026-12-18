@@ -12,6 +12,7 @@ import com.myster.cid.ServerCid;
 import com.myster.identity.Util;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.threedns.ThreeDnsAddressCandidate;
 import com.myster.threedns.ThreeDnsAddressCandidateSet;
@@ -128,7 +129,7 @@ public class FindClosestDatagramClient implements StandardDatagramClientImpl<Thr
         }
         int port = response.getInt(path + "/port")
                 .orElseThrow(() -> new IOException("Missing candidate port at " + path));
-        if (port <= 0 || port > 0xFFFF) {
+        if (!MysterAddressStringParser.isPortValid(port)) {
             throw new IOException("Invalid candidate port at " + path + ": " + port);
         }
 

@@ -4,9 +4,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
+import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.security.PublicKey;
+import java.util.List;
 import java.util.concurrent.Semaphore;
 
 import org.junit.jupiter.api.Assertions;
@@ -39,6 +41,36 @@ class TestMysterServerImplementation {
     static void setupAll() {
         keystorePath = tempDir.toFile();
         identity = new Identity(keystoreFilename, keystorePath);
+    }
+
+    @Test
+    void savesMixedAddressesAsIndividualTokens() throws Exception {
+        var prefs = new MapPreferences();
+        var ipv4 = new MysterAddress(InetAddress.ofLiteral("192.0.2.4"));
+        var ipv6 = new MysterAddress(InetAddress.ofLiteral("2001:db8::1"), 7000);
+        var id = new MysterAddressIdentity(ipv6);
+        var provider = mock(IdentityProvider.class);
+        when(provider.getAddresses(id)).thenReturn(new MysterAddress[] { ipv6, ipv4 });
+        var stats = MessagePak.newEmpty();
+        stats.putInt(ServerStats.NUMBER_OF_FILES + new MysterType(new byte[16]), 0);
+        var server = new MysterServerImplementation(prefs, provider, stats, id, ipv6);
+        server.save();
+        Assertions.assertEquals("[2001:db8::1]:7000 192.0.2.4",
+                prefs.get(MysterServerImplementation.ADDRESSES, null));
+        var restored = MysterServerImplementation.extractAddresses(prefs);
+        Assertions.assertEquals(List.of(ipv6, ipv4), restored);
+        Assertions.assertEquals(id, MysterServerImplementation.extractIdentity(prefs, "test", restored).orElseThrow());
+    }
+
+    @Test
+    void anonymousIdentityUsesTheFirstUsableAddress() throws Exception {
+        var prefs = new MapPreferences();
+        prefs.put(MysterServerImplementation.ADDRESSES, "[bad] :: 0.0.0.0 [2001:db8::1]:7000 192.0.2.4");
+        var addresses = MysterServerImplementation.extractAddresses(prefs);
+        var first = MysterAddress.createMysterAddress("[2001:db8::1]:7000");
+        Assertions.assertEquals(List.of(first, MysterAddress.createMysterAddress("192.0.2.4")), addresses);
+        Assertions.assertEquals(new MysterAddressIdentity(first),
+                MysterServerImplementation.extractIdentity(prefs, "test", addresses).orElseThrow());
     }
 
     @Test

@@ -27,6 +27,8 @@ import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import com.general.mclist.JMCList;
@@ -48,6 +50,7 @@ import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.client.MysterDataOutputStream;
 import com.myster.tracker.Tracker;
 import com.myster.tracker.PublicKeyIdentity;
+import com.myster.net.ServerAddressCandidate;
 import com.myster.type.MysterType;
 import com.myster.type.TypeDescription;
 import com.myster.type.TypeDescriptionList;
@@ -68,6 +71,7 @@ class TestClientWindow {
     private AtomicReference<AsyncContext<MysterType[]>> pendingTypes;
     private PublicKey key;
     private MysterAddress address;
+    private JTextArea addressHeader;
 
     @BeforeEach void setup() throws Exception {
         address = MysterAddress.createMysterAddress("127.0.0.1:7777");
@@ -105,7 +109,8 @@ class TestClientWindow {
                 field("typeDisplayNames", new HashMap<>());
                 field("containers", new HashMap<>());
                 field("serverNameField", new JTextArea("Unknown server"));
-                field("serverAddressField", new JTextArea("127.0.0.1:7777"));
+                addressHeader = new JTextArea("127.0.0.1:7777");
+                field("serverAddressField", addressHeader);
                 field("refreshButton", connect);
                 field("fileTypeList", types);
                 field("fileList", files);
@@ -200,14 +205,30 @@ class TestClientWindow {
         verify(restoredWindow).setBounds(location.bounds());
     }
 
-    @Test void restorationPreservesSavedIdentityAndCountsOnlySuccessfulOpenings() throws Exception {
+    @ParameterizedTest
+    @CsvSource({ "127.0.0.1:7777,127.0.0.1:7777", "2001:db8::1,[2001:db8::1]:6669",
+                 "[2001:db8::1]:7000,[2001:db8::1]:7000" })
+    void restorationPreservesSavedIdentityAndCountsOnlySuccessfulOpenings(String input, String header)
+            throws Exception {
+        address = MysterAddress.createMysterAddress(input);
         var saved = mock(Preferences.class);
-        SwingUtilities.invokeAndWait(() -> window.savePreferences(saved));
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                field("serverAddress", address);
+            } catch (Exception ex) {
+                throw new AssertionError(ex);
+            }
+            window.refreshIP(address);
+            window.savePreferences(saved);
+            assertEquals(header, addressHeader.getText());
+            var candidate = ServerAddressCandidate.parse(addressHeader.getText()).orElseThrow();
+            assertEquals(input, candidate.addressText());
+        });
         var encoded = ArgumentCaptor.forClass(byte[].class);
         verify(saved).putByteArray(eq("Server Public Key"), encoded.capture());
         assertArrayEquals(key.getEncoded(), encoded.getValue());
-        verify(saved).put("Ip Key", address.toString());
-        when(saved.get("Ip Key", null)).thenReturn(address.toString());
+        verify(saved).put("Ip Key", input);
+        when(saved.get("Ip Key", null)).thenReturn(input);
         when(saved.get("Server Public Key", null)).thenReturn(
                 java.util.Base64.getEncoder().encodeToString(encoded.getValue()));
 
@@ -339,11 +360,7 @@ class TestClientWindow {
 
     @Test void refreshUsesTheCurrentEndpointRatherThanTheDisplayField() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            try {
-                var field = ClientWindow.class.getDeclaredField("serverAddressField");
-                field.setAccessible(true);
-                ((JTextArea) field.get(window)).setText("192.0.2.1:7777");
-            } catch (Exception error) { throw new AssertionError(error); }
+            addressHeader.setText("192.0.2.1:7777");
             connect.doClick();
             assertEquals(address, window.getCurrentIP());
         });

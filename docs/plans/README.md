@@ -8,6 +8,7 @@ When adding or substantially changing an authoritative plan, update this index w
 
 | Plan | Abstract |
 |---|---|
+| [IPv6 address parsing and formatting](ipv6-endpoints.md) | Pass `MysterAddress` between modules, accept equivalent IPv6 spellings and write canonical address strings. |
 | [Channel-based Server Transport and TLS Mode Switch](server-channel-transport.md) | Incoming channel/TLS blocking socket with an internal nonblocking-mode seam; unused async service removed and actor/object APIs deferred to a separate design cycle. |
 | [Search for Servers by Name and Description](server-name-description-search.md) | Implemented: per-tab Files/Servers mode using type-scoped top-ten crawling, cached stats for encountered servers and identity-keyed client window activation. |
 | [Typed Search-Result Metadata](typed-search-result-metadata.md) | Exposes protected typed MessagePak views to search columns and removes numeric string round trips from shared handlers. |

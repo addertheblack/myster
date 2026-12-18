@@ -1,6 +1,7 @@
 package com.myster.net.server;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.*;
 
 import java.io.DataInputStream;
@@ -9,6 +10,7 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
@@ -103,6 +105,22 @@ class TestServerFacadePortChange {
     @Test
     @Timeout(15)
     void portRotationKeepsAcceptedConnectionsUntilServerShutdown() throws Exception {
+        var loopback = InetAddress.getLoopbackAddress();
+        checkPortRotation(loopback, loopback);
+    }
+
+    @Test
+    @Timeout(15)
+    void portRotationKeepsConcurrentIpv4AndIpv6ConnectionsResponsive() throws Exception {
+        var ipv4 = InetAddress.ofLiteral("127.0.0.1");
+        var ipv6 = InetAddress.ofLiteral("::1");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv4) != null, "IPv4 loopback unavailable");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv6) != null, "IPv6 loopback unavailable");
+
+        checkPortRotation(ipv4, ipv6);
+    }
+
+    private void checkPortRotation(InetAddress firstAddress, InetAddress secondAddress) throws Exception {
         int oldPort = freePort();
         int newPort;
         do {
@@ -119,19 +137,23 @@ class TestServerFacadePortChange {
                     null, null, new ServerEventDispatcher());
             try {
                 facade.startServer();
-                try (Socket first = connect(oldPort); Socket second = connect(oldPort)) {
+                try (Socket first = connect(firstAddress, oldPort);
+                     Socket second = connect(secondAddress, oldPort)) {
                     ping(first);
                     ping(second);
                     when(preferences.getServerPort()).thenReturn(newPort);
                     facade.changePort(oldPort, newPort);
-                    try (Socket replacement = connect(newPort)) {
-                        ping(replacement);
+                    try (Socket newFirst = connect(firstAddress, newPort);
+                         Socket newSecond = connect(secondAddress, newPort)) {
+                        ping(newFirst);
+                        ping(newSecond);
                         ping(first);
                         ping(second);
                         facade.shutdownNetworking();
                         assertEquals(-1, first.getInputStream().read());
                         assertEquals(-1, second.getInputStream().read());
-                        assertEquals(-1, replacement.getInputStream().read());
+                        assertEquals(-1, newFirst.getInputStream().read());
+                        assertEquals(-1, newSecond.getInputStream().read());
                     }
                 }
             } finally {
@@ -148,7 +170,11 @@ class TestServerFacadePortChange {
     }
 
     static Socket connect(int port) throws IOException, InterruptedException {
-        var address = new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+        return connect(InetAddress.getLoopbackAddress(), port);
+    }
+
+    static Socket connect(InetAddress host, int port) throws IOException, InterruptedException {
+        var address = new InetSocketAddress(host, port);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (true) {
             var socket = new Socket();

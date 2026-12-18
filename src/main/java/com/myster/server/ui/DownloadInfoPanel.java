@@ -18,6 +18,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.util.ArrayList;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import javax.swing.JButton;
@@ -28,7 +29,6 @@ import com.general.mclist.MCListEvent;
 import com.general.mclist.MCListEventListener;
 import com.general.mclist.MCListFactory;
 import com.general.mclist.MCListItemInterface;
-import com.general.thread.PromiseFutures;
 import com.general.util.Timer;
 import com.myster.net.MysterAddress;
 import com.myster.net.client.MysterProtocol;
@@ -107,23 +107,8 @@ public class DownloadInfoPanel extends JPanel {
 
         message = new JButton("Instant Message");
         panel.add(message);
-        message.addActionListener(new ActionListener() {
-            public void actionPerformed(ActionEvent e) {
-                int[] array = list.getSelectedIndexes();
-                for (int i = 0; i < array.length; i++) {
-                    String address = ((DownloadMCListItem) list.getMCListItem(array[i])).getAddress();
-                    PromiseFutures.execute(() -> MysterAddress.createMysterAddress(address))
-                            .useEdt()
-                            .addResultListener(serverAddress -> {
-                                MessageWindow window = new MessageWindow(frameContext, protocol, serverAddress);
-                                window.setVisible(true);
-                            })
-                            .addExceptionListener(exception -> com.general.util.AnswerDialog
-                                    .simpleAlert("Could not resolve server address: " + address));
-                }
-
-            }
-        });
+        message.addActionListener(_ -> forEachSelectedAddress(address ->
+                new MessageWindow(frameContext, protocol, address).setVisible(true)));
 
         disconnect = new JButton("Disconnect User");
         panel.add(disconnect);
@@ -189,14 +174,19 @@ public class DownloadInfoPanel extends JPanel {
         message.setEnabled(enable);
     }
 
+    private void forEachSelectedAddress(Consumer<MysterAddress> action) {
+        for (int index : list.getSelectedIndexes()) {
+            var item = (DownloadMCListItem) list.getMCListItem(index);
+            item.getAddress().ifPresent(action);
+        }
+    }
+
     private class ConnectionHandler implements ConnectionManagerListener {
 
         public void sectionEventConnect(ConnectionManagerEvent e) {
             if (e.getSection() == StreamConstants.MULTI_SOURCE_DOWNLOAD_SECTION_NUMBER) {
                 ServerDownloadDispatcher d = (ServerDownloadDispatcher) e.getSectionObject();
-                DownloadMCListItem i = new DownloadMCListItem(d);
-                list.addItem(i);
-                i.setUser(e.getAddress() == null ? "?" : "" + e.getAddress());
+                list.addItem(new DownloadMCListItem(d, e.getAddress()));
             }
         }
 
@@ -232,18 +222,8 @@ public class DownloadInfoPanel extends JPanel {
         }
 
         public void newConnectWindow() {
-            int[] array = list.getSelectedIndexes();
-            for (int i = 0; i < array.length; i++) {
-                String address = (((DownloadMCListItem) (list.getMCListItem(array[i])))).getAddress();
-                PromiseFutures.execute(() -> MysterAddress.createMysterAddress(address))
-                        .useEdt()
-                        .addResultListener(serverAddress -> {
-                            frameContext.clientWindowProvider().openWindow(serverAddress,
-                                    Optional.empty(), Optional.empty(), Optional.empty());
-                        })
-                        .addExceptionListener(exception -> com.general.util.AnswerDialog
-                                .simpleAlert("Could not resolve server address: " + address));
-            }
+            forEachSelectedAddress(address -> frameContext.clientWindowProvider().openWindow(
+                    address, Optional.empty(), Optional.empty(), Optional.empty()));
         }
 
         public class DisconnectHandler implements ActionListener {

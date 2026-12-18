@@ -822,8 +822,8 @@ Implemented contracts are described in [Myster Resource Links](../design/Myster%
   notifications cannot remove a replacement window.
 - ClientWindow header: PublicKeyIdentity.toString() encodes the full public key; derive a
   compact server CID with ServerCid.fromPublicKey(...).asHex(), not getExternalName().
-  MysterAddress.toString() omits the default port; an always-explicit port display needs
-  local formatting without changing persistence or global address serialization.
+  Use MysterAddress.toStringWithPort() for the copyable header. MysterAddress.toString()
+  omits the default port in saved addresses.
   MessagePanel.createNew() already supplies borderless, selectable, noneditable text but
   enables wrapping by default; single-line header uses must disable wrapping locally.
   Tracker.getQuickServerStats() is cache-only and address-indexed: check the returned

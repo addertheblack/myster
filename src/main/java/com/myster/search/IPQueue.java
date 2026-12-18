@@ -11,17 +11,11 @@ public class IPQueue {
     private final LinkedList<MysterAddress> list = new LinkedList<>();
     private int itemsProcessed = 0;
 
-    /**
-     * Add the MysterAddress to the queue if it isn't already in the queue.
-     * 
-     * Also does not add the the queue if the address have EVER been in the queue.
-     */
+    /** Queue each peer at most once per crawl. Wildcard addresses cannot identify a peer. */
     public synchronized void addIP(MysterAddress m) {
-        if (set.contains(m)) {
+        if (m.getInetAddress().isAnyLocalAddress() || !set.add(m)) {
             return;
         }
-            
-        set.add(m);
         list.add(m);
     }
 

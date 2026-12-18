@@ -28,6 +28,9 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.ScrollPaneConstants;
 
+import com.general.thread.PromiseFuture;
+import com.general.thread.PromiseFutures;
+import com.general.util.AnswerDialog;
 import com.myster.net.MysterAddress;
 import com.myster.net.client.MysterProtocol;
 import com.myster.search.ui.ServerStatsFromCache;
@@ -48,6 +51,7 @@ public class MessageWindow extends MysterFrame {
     private final MysterProtocol protocol;
 
     private MessageTextArea quoteArea, messageArea;
+    private PromiseFuture<MysterAddress> pendingRecipient;
 
     public MessageWindow(MysterFrameContext context,
                          MysterProtocol protocol,
@@ -106,7 +110,7 @@ public class MessageWindow extends MysterFrame {
         header = new HeaderPanel(address, type, getServer);
         addComponent(header, 1, 1, 1, 1, 10, 0);
 
-        bar = new MessageWindowButtonBar(type);
+        bar = new MessageWindowButtonBar(type, address);
 
         if (quote != null) {
             quoteArea = new MessageTextArea(false, quote, "Quotation: ");
@@ -153,11 +157,12 @@ public class MessageWindow extends MysterFrame {
 
         addWindowListener(new WindowAdapter() {
             public void windowClosing(WindowEvent e) {
+                cancelRecipientLookup();
                 setVisible(false);
             }
 
             public void windowClosed(WindowEvent e) {
-                //dispose();
+                cancelRecipientLookup();
             }
         });
     }
@@ -194,8 +199,46 @@ public class MessageWindow extends MysterFrame {
     }
 
     private void setSendMessageAllowed(String text) {
-        bar.setAcceptEnable(!(text.equals(""))); //this is why doing OO GUIs
-        // sucks.. Delegations..
+        bar.setAcceptEnable(pendingRecipient == null && !text.isEmpty());
+    }
+
+    private void sendMessage() {
+        String message = getMessage();
+        if (pendingRecipient != null || message == null || message.isEmpty()) {
+            return;
+        }
+
+        String quote = getQuote();
+        var lookup = header.resolveAddress();
+        pendingRecipient = lookup;
+        bar.setAcceptEnable(false);
+        header.setAddressEditable(false);
+        messageArea.setEditable(false);
+        lookup.useEdt().addFinallyCallResultListener(result -> {
+            if (pendingRecipient != lookup || !isVisible()) {
+                return;
+            }
+            pendingRecipient = null;
+            if (result.isResult()) {
+                MessageManager.sendInstantMessage(protocol.getDatagram(), result.getResult(), message, quote);
+                closeThisWindow();
+                return;
+            }
+
+            header.setAddressEditable(true);
+            messageArea.setEditable(true);
+            setSendMessageAllowed(getMessage());
+            if (result.isException()) {
+                AnswerDialog.simpleAlert(this, "Could not resolve the recipient's address.");
+            }
+        });
+    }
+
+    private void cancelRecipientLookup() {
+        if (pendingRecipient != null) {
+            pendingRecipient.cancel();
+            pendingRecipient = null;
+        }
     }
 
     private class MessageWindowButtonBar extends Panel {
@@ -209,51 +252,19 @@ public class MessageWindow extends MysterFrame {
 
         private static final int PADDING = 5;
 
-        public MessageWindowButtonBar(final boolean type) {
+        public MessageWindowButtonBar(boolean type, MysterAddress address) {
             setLayout(new FlowLayout(FlowLayout.RIGHT));
 
             accept = new JButton(type == MessageWindow.NEW_MESSAGE ? "Send Message" : "Reply");
             accept.setSize(X_BUTTON_SIZE, Y_BUTTON_SIZE);
             if (type == NEW_MESSAGE) {
-                accept.addActionListener(new ActionListener() {
-                    public void actionPerformed(ActionEvent e) {
-                        String msg = getMessage();
-                        if ((msg == null) || (msg.equals("")))
-                            return; //err (this should not be possible)
-
-                        try {
-                            MessageManager
-                                    .sendInstantMessage(protocol.getDatagram(),
-                                                        new InstantMessage(header.getAddress(),
-                                                                           getMessage(),
-                                                                           getQuote()));
-                            closeThisWindow();
-                        } catch (UnknownHostException ex) {
-                            System.out
-                                    .println("Could not send message 'cause the address is invalid.");
-                            com.general.util.AnswerDialog
-                                    .simpleAlert(MessageWindow.this,
-                                            "Could not send this message because the address is not valid.");
-                        }
-                    }
-                });
+                accept.addActionListener(_ -> sendMessage());
             } else {
-                accept.addActionListener(new ActionListener() {
-                    public void actionPerformed(ActionEvent e) {
-                        try {
-                            MessageWindow messageWindow = new MessageWindow(getMysterFrameContext(),
-                                                                            protocol,
-                                                                            header.getAddress(),
-                                                                            getMessage(),
-                                                                            getServer);
-                            messageWindow.setBounds(MessageWindow.this.getBounds());
-                            messageWindow.setVisible(true);
-                            closeThisWindow();
-                        } catch (UnknownHostException ex) {
-                            //..! should never happen
-                        }
-                        //fire event to close this window.
-                    }
+                accept.addActionListener(_ -> {
+                    var reply = new MessageWindow(getMysterFrameContext(), protocol, address, getMessage(), getServer);
+                    reply.setBounds(MessageWindow.this.getBounds());
+                    reply.setVisible(true);
+                    closeThisWindow();
                 });
             }
             add(accept);
@@ -351,11 +362,23 @@ class HeaderPanel extends JPanel {
         addComponent(addressField, 1, 2, 1, 1, 1, 1);
     }
 
-    // TODO: Should not be called on Event Thread
-    public MysterAddress getAddress() throws UnknownHostException {
-        return (addressField.isEditable()
-                ? MysterAddress.createMysterAddress(addressField.getText())
-                : address);
+    /** Snapshot the field on the EDT. A selected recipient already has a resolved address. */
+    PromiseFuture<MysterAddress> resolveAddress() {
+        if (address != null) {
+            return PromiseFuture.newPromiseFuture(address);
+        }
+        String text = addressField.getText();
+        return PromiseFutures.execute(() -> {
+            var recipient = MysterAddress.createMysterAddress(text);
+            if (recipient.getInetAddress().isAnyLocalAddress()) {
+                throw new UnknownHostException("A wildcard address cannot identify a message recipient");
+            }
+            return recipient;
+        });
+    }
+
+    void setAddressEditable(boolean editable) {
+        addressField.setEditable(address == null && editable);
     }
 
     //This works on mainPanel and not the window itself!
@@ -406,6 +429,10 @@ class MessageTextArea extends JPanel {
 
     public String getText() {
         return area.getText();
+    }
+
+    void setEditable(boolean editable) {
+        area.setEditable(editable);
     }
 
     public void focusBaby() {

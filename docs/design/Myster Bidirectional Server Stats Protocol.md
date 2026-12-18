@@ -7,11 +7,35 @@ its local server stats and receives the responder's server stats in the same
 transaction. The requester's advertised Myster port is used instead of its UDP
 source port, which may be ephemeral or rewritten by NAT.
 
-Legacy transaction `101` remains a one-way server-stats request. Normal pool
-refresh uses `102` without retrying `101` when the remote server does not
-support the newer operation.
+TCP section `101` and UDP transaction `101` remain one-way requests. They let a
+client retrieve stats without supplying its own card. Normal pool refresh uses
+`102` without retrying a failed exchange as `101`.
 
-## Wire contract
+## Planned shared card for 101 and 102
+
+The [coordinated IPv6 upgrade](ipv6.md#shared-stats-format-for-101-and-102) uses one
+MessagePak schema for TCP and UDP `101` replies and both cards in UDP `102`. The
+request for `101` still carries no card. All replies use the same minimal form while
+file lists initialize. Earlier protocol versions are outside the upgrade requirements.
+
+The requester and responder each describe their own server using the same fields.
+Every full or minimal card requires all three address fields.
+
+| Field | MessagePak wire type | Meaning |
+|---|---|---|
+| `/Port` | `int` | The sender's Myster listening port. |
+| `/Destination` | `String` | The IP address and port the sender is sending this card to. |
+| `/publicAddresses` | `String[]` | The public addresses the sender believes peers can use to reach its own server. |
+
+Each string represents one `MysterAddress`, for example `"[2001:db8::8]:8000"`.
+Always send the actual `/Destination`, including on a LAN. Exclude LAN addresses,
+multicast groups and other special-purpose addresses from public observations and
+`/publicAddresses` in both directions. Skip ineligible addresses individually and
+process the rest of the card.
+Include both IPv4 and IPv6 in `/publicAddresses` when known. Send `[]` when none are
+known. Trackers verify each supported address before publishing it under the sender's CID.
+
+## Current transaction 102 wire contract
 
 The request and successful response each contain one length-prefixed
 MessagePak using the `ServerStats` field paths. `/Port` is required and must be
@@ -21,7 +45,7 @@ are included when available. `/ServerDescription` is a string limited to 255
 Unicode characters; an absent field is treated as an empty description.
 
 The requester sends transaction `102` only after all locally shared file lists
-are initialized. Before that point, `MysterDatagramImpl` selects legacy
+are initialized. Before that point, `MysterDatagramImpl` selects
 transaction `101`, which does not require a local card. If the transaction
 `102` codec nevertheless encounters an uninitialized list, it reports an
 illegal state rather than constructing a partial request.
@@ -76,7 +100,9 @@ then discovery handlers are reinstalled so migration cannot remove them.
 
 ## Failure behavior
 
-- Missing or out-of-range `/Port`: reject the request.
+- Reject a request whose `/Port` is missing, mistyped, or outside 1–65535.
+- Use port 6669 when a decoded stats reply has a missing, mistyped, or out-of-range
+  `/Port`.
 - Malformed MessagePak or encoded identity: reject the request.
 - Local requester file lists unavailable: select transaction `101` before send.
 - Local responder file lists unavailable: return a valid minimal `102` response.

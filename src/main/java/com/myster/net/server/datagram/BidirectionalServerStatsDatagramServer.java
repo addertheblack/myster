@@ -17,6 +17,7 @@ import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.stream.client.MysterDataInputStream;
@@ -87,7 +88,7 @@ public class BidirectionalServerStatsDatagramServer implements TransactionProtoc
             throws BadPacketException {
         MessagePak clientStats = readClientStats(transaction);
         int advertisedPort = clientStats.getInt(ServerStats.PORT)
-                .filter(port -> port >= 1 && port <= 0xFFFF)
+                .filter(MysterAddressStringParser::isPortValid)
                 .orElseThrow(() -> new BadPacketException(
                         "Business card requires a port in the range 1..65535"));
         MysterAddress correctedAddress = new MysterAddress(

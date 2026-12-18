@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Locale;
 
+import com.myster.net.ServerAddressCandidate;
 import org.junit.jupiter.api.Test;
 
 class TestServerLookupCandidate {
@@ -44,7 +45,8 @@ class TestServerLookupCandidate {
 
     @Test
     void preservesAddressParsingAndNormalization() {
-        for (String text : List.of("Example.COM:7000", "127.000.0.1")) {
+        for (String text : List.of("Example.COM:7000", "127.000.0.1",
+                                   "2001:db8::1", "[2001:0DB8::1]:7000")) {
             var candidate = assertInstanceOf(ServerLookupCandidate.Address.class,
                     ServerLookupCandidate.parse(text).orElseThrow());
             assertEquals(ServerAddressCandidate.parse(text).orElseThrow(), candidate.address());

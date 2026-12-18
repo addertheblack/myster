@@ -11,9 +11,9 @@ package com.myster.ui.menubar.event;
 
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
-import java.net.UnknownHostException;
 import java.util.logging.Logger;
 
+import com.general.thread.PromiseFutures;
 import com.general.util.AskDialog;
 import com.myster.net.MysterAddress;
 import com.myster.tracker.Tracker;
@@ -33,10 +33,9 @@ public class AddMysterServerMenuAction implements ActionListener {
             return;
         }
 
-        try {
-            tracker.addIp(MysterAddress.createMysterAddress(answer));
-        } catch (UnknownHostException ex) {
-            log.info("The \"Name\" : " + answer + " is not a valid domain name at all!");
-        }
+        PromiseFutures.execute(() -> MysterAddress.createMysterAddress(answer))
+                .useEdt()
+                .addResultListener(tracker::addIp)
+                .addExceptionListener(failure -> log.info("Could not resolve server address " + answer));
     }
 }

@@ -1,19 +1,55 @@
 package com.myster.net.server;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.Socket;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
- * Tests for Operator.flagToEnd() functionality.
+ * Tests for TCP listener binding and shutdown.
  */
 class TestOperator {
+
+    @Test
+    @Timeout(15)
+    void wildcardListenerExchangesIpv4AndIpv6TrafficOnOnePort() throws Exception {
+        var ipv4 = InetAddress.ofLiteral("127.0.0.1");
+        var ipv6 = InetAddress.ofLiteral("::1");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv4) != null, "IPv4 loopback unavailable");
+        assumeTrue(NetworkInterface.getByInetAddress(ipv6) != null, "IPv6 loopback unavailable");
+
+        var accepted = new LinkedBlockingQueue<Socket>();
+        int port = TestServerFacadePortChange.freePort();
+        var operator = new Operator(accepted::add, port, Optional.empty());
+        Thread worker = Thread.ofVirtual().start(operator);
+        try {
+            for (var address : new InetAddress[] { ipv4, ipv6 }) {
+                try (var client = TestServerFacadePortChange.connect(address, port);
+                     var server = accepted.poll(3, TimeUnit.SECONDS)) {
+                    assertNotNull(server, "Missing connection from " + address);
+                    assertEquals(client.getLocalSocketAddress(), server.getRemoteSocketAddress());
+                    assertEquals(port, server.getLocalPort());
+                    server.setSoTimeout(3000);
+                    client.getOutputStream().write(42);
+                    assertEquals(42, server.getInputStream().read());
+                    server.getOutputStream().write(43);
+                    assertEquals(43, client.getInputStream().read());
+                }
+            }
+        } finally {
+            operator.flagToEnd();
+            worker.join();
+        }
+    }
 
     @Test
     void acceptedChannelStaysBlockingAndOpenAfterListenerStops() throws Exception {

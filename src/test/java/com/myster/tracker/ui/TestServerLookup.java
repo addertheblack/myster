@@ -2,6 +2,7 @@ package com.myster.tracker.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,18 +23,59 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import com.general.thread.AsyncContext;
 import com.general.thread.Invoker;
 import com.general.thread.PromiseFuture;
 import com.myster.cid.ServerCid;
+import com.myster.net.MysterAddressStringParser;
 import com.myster.net.MysterAddress;
 import com.myster.tracker.MysterServer;
 
 class TestServerLookup {
     private static final ServerLookupCandidate CANDIDATE =
             ServerLookupCandidate.parse("example.com").orElseThrow();
+
+    @Test
+    void sendsCanonicalBracketedAddressOnlyAfterDelay() throws Exception {
+        var delay = new AtomicReference<AsyncContext<Void>>();
+        var request = new AtomicReference<String>();
+        var resolved = new AtomicReference<MysterAddress>();
+        var server = Mockito.mock(MysterServer.class);
+        var source = source(resolved::set, PromiseFuture.newPromiseFuture(server));
+        var lookup = lookup(source, _ -> PromiseFuture.newPromiseFuture(delay::set), text -> {
+            request.set(text);
+            return MysterAddress.createMysterAddress(text);
+        });
+
+        var candidate = ServerLookupCandidate.parse("[2001:0DB8::0001]:7000").orElseThrow();
+        var result = lookup.start(candidate, _ -> {});
+        assertNull(request.get());
+        delay.get().setResult(null);
+        assertSame(server, result.get(2, TimeUnit.SECONDS));
+        assertEquals("[2001:db8::1]:7000", request.get());
+        assertEquals(new MysterAddress(InetAddress.ofLiteral("2001:db8::1"), 7000), resolved.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "Example.COM,192.0.2.4,6669", "Example.COM:7000,192.0.2.4,7000",
+                 "Example.COM,2001:db8::1,6669", "Example.COM:7000,2001:db8::1,7000" })
+    void keepsPortThroughNameResolution(String input, String ip, int port) throws Exception {
+        var resolved = new AtomicReference<MysterAddress>();
+        var server = Mockito.mock(MysterServer.class);
+        var source = source(resolved::set, PromiseFuture.newPromiseFuture(server));
+        var lookup = lookup(source, _ -> PromiseFuture.newPromiseFuture((Void) null), text -> {
+            var parsed = MysterAddressStringParser.parse(text).orElseThrow();
+            assertEquals("example.com", parsed.host());
+            return new MysterAddress(InetAddress.ofLiteral(ip), parsed.port());
+        });
+        var candidate = ServerLookupCandidate.parse(input).orElseThrow();
+        assertSame(server, lookup.start(candidate, _ -> {}).get(2, TimeUnit.SECONDS));
+        assertEquals(new MysterAddress(InetAddress.ofLiteral(ip), port), resolved.get());
+    }
 
     @Test
     void reportsStagesInOrderAndCompletesWithResolvedServer() throws Exception {

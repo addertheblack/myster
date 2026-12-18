@@ -37,6 +37,7 @@ import com.myster.net.client.MysterProtocol;
 import com.myster.net.client.MysterStream;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.datagram.client.PingResponse;
+import com.myster.net.stream.server.ServerStats;
 import com.myster.type.MysterType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -111,6 +112,35 @@ class TestMysterServerPoolImpl {
 //        public static final String UPTIME = "/Uptime";
     }
     
+    @Test
+    void reloadsBothFamiliesAndSkipsInvalidSavedTokens() throws Exception {
+        var id = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
+        var ipv4 = MysterAddress.createMysterAddress("192.0.2.4");
+        var ipv6 = MysterAddress.createMysterAddress("[2001:db8::1]:7000");
+        saveServerPreference(id, ipv4, "Mixed");
+        pref.node("Tracker.MysterIPPool")
+                .node(MysterServerImplementation.computeNodeNameFromIdentity(id).toString())
+                .put(MysterServerImplementation.ADDRESSES, ipv4 + " [bad]:80 :: 0.0.0.0 " + ipv6);
+        pool = createPool();
+        Assertions.assertTrue(pool.existsInPool(ipv4));
+        Assertions.assertTrue(pool.existsInPool(ipv6));
+        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("::")));
+        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("0.0.0.0")));
+        Assertions.assertEquals(id, pool.getCachedMysterServer(ipv6).orElseThrow().getIdentity());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "0.0.0.0", "::", "[::]:7000", "::ffff:0.0.0.0" })
+    void wildcardCannotIdentifyAPeer(String text) throws Exception {
+        pool = createPool();
+        var address = MysterAddress.createMysterAddress(text);
+        pool.suggestAddress(address);
+        Assertions.assertFalse(pool.existsInPool(address));
+        var failure = Assertions.assertThrows(ExecutionException.class,
+                () -> pool.resolveServer(address).get(2, TimeUnit.SECONDS));
+        Assertions.assertInstanceOf(IOException.class, failure.getCause());
+    }
+
     @Test
     void test() throws UnknownHostException, InterruptedException {
         pool = createPool();
@@ -361,6 +391,20 @@ class TestMysterServerPoolImpl {
                 pool.getCachedMysterServer(address).orElseThrow());
         Mockito.verify(protocol.getDatagram(), Mockito.times(1))
                 .getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { -1, 0, 65536 })
+    void refreshUsesDefaultPortForOutOfRangeReply(int advertisedPort) throws Exception {
+        var contacted = MysterAddress.createMysterAddress("192.168.1.2:7000");
+        lookup.get(contacted).putInt(ServerStats.PORT, advertisedPort);
+        pool = createPool();
+
+        var server = pool.resolveServer(contacted).get(2, TimeUnit.SECONDS);
+        var expected = new MysterAddress(contacted.getInetAddress());
+
+        Assertions.assertArrayEquals(new MysterAddress[] { expected }, server.getAddresses());
+        Assertions.assertSame(server, pool.getCachedMysterServer(expected).orElseThrow());
     }
 
     @Test

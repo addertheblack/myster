@@ -22,7 +22,7 @@ This document captures Myster-specific coding conventions, preferred libraries, 
 - **Naming** — reserve `listener` names for callbacks; no banner comments; `Utils` suffix for static-only classes
 - **Fields** — retain object state, not inlineable method references
 - **CID types** — use `MysterTypeCid` or `ServerCid`; never expose raw `Cid128` or CID byte arrays internally
-- **Network addresses** — pass `MysterAddress`; create/resolve addresses off the EDT
+- **Network addresses** — pass `MysterAddress` and resolve hostnames off the EDT
 - **Enums** — prefer Java `enum`; use `TypeSafeEnum` only across version-skewed wire boundaries;
   never model enum values as raw string constants
 - **Serialization** — use `MessagePak` for forward-compatible binary formats
@@ -529,16 +529,24 @@ Methods and fields speak for themselves. If a class needs section headers to be 
 
 ### Network Addresses
 
-Pass host/IP/port endpoints between application components as `MysterAddress`, rather than
-strings. Keep text representations at UI, preference, and wire boundaries, and reuse existing
-address objects directly.
+Pass a resolved IP and port between components as `MysterAddress`. Keep the original object
+on a UI row or worker request and use it directly for actions. When the network API supplies
+an `InetAddress` and a port, call the typed constructor.
 
-Create or resolve `MysterAddress` off the EDT. In particular, `createMysterAddress()` calls
-`InetAddress.getByName()`: that DNS lookup can take an extremely long time. DNS resolution is
-the blocking concern. Do not call this factory from UI handlers or startup restoration on the
-EDT, even when the current input looks numeric. Snapshot boundary text on the EDT, resolve it with
-`PromiseFutures.execute(...)`, and dispatch UI work with `useEdt()` or an explicit EDT mapper.
-Never wait for address resolution on the EDT.
+Use `MysterAddressStringParser.parse(text)` for local input checks without DNS. The result
+is an `UnresolvedMysterAddress`. The picker also keeps single words available for search
+and checks for a CID first. `MysterAddress.createMysterAddress(text)` accepts numeric
+addresses on the EDT and throws `UnknownHostException` if DNS is needed there.
+Snapshot input on the EDT, resolve it with `PromiseFutures.execute(...)`, and dispatch
+UI work with `useEdt()` or an explicit EDT mapper. Never wait for address resolution on
+the EDT.
+
+Use `MysterAddress.toString()` for a complete address token in preferences, partial files
+and Top Ten lists. It omits port 6669. Use `toStringWithPort()` for an explicit port in
+the client header, or `getIP()` and `getPort()` for separate fields such as 3DNS.
+An IPv6 literal with an explicit port needs brackets. Keep formatting in `MysterAddressStringParser`.
+JDK 26 leaves zero runs expanded and accepts some overlong groups such as `00001`.
+See the [IPv6 compatibility design](../design/ipv6.md#addresses).
 
 ### Domain-Specific CID Types
 

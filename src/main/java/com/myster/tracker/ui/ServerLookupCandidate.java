@@ -5,6 +5,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 import com.myster.cid.ServerCid;
+import com.myster.net.ServerAddressCandidate;
 
 /** Unambiguous address or 128-bit server CID entered in the server picker. */
 sealed interface ServerLookupCandidate {

@@ -1,5 +1,7 @@
 # Peer-to-Peer Connection Server Picker
 
+> **Related plan:** [IPv6 address parsing and formatting](./ipv6-endpoints.md) — follow-up: extends picker literal entry to IPv6.
+
 > **Related plan:** [Search for Servers by Name and Description](./server-name-description-search.md) — predecessor to: provides shared cancellable server resolution reused for cache misses in the selected type’s server-search crawl.
 
 > **Related plan:** [Search-result thumbnails and hover previews](./os-thumbnails-part-5.md) — context for: existing server-pool statistics/key resolution informs the planned protocol-owned discovery path.
@@ -264,7 +266,7 @@ server-stats protocol and adds only local Java APIs that expose its asynchronous
    - Remove `TypeEditorServerSource` after all references have migrated; do not leave a type-package alias unless an external compatibility need is discovered during compilation.
 
 2. Add strict, non-blocking address-candidate recognition.
-   - Add `com.myster.tracker.ui.ServerAddressCandidate` as a small immutable value/parser used by
+   - Add `com.myster.net.ServerAddressCandidate` as a small immutable value/parser used by
      the chooser before any DNS work.
    - Accept trimmed dotted IPv4 input or a DNS hostname with at least two valid labels. Permit an
      optional decimal port in the range 1–65535; omission retains the Myster default port.

@@ -1,5 +1,7 @@
 # Myster resource links
 
+> **Related plan:** [IPv6 address parsing and formatting](./ipv6-endpoints.md) — follow-up: passes the resolved address directly to file listing and download row actions.
+
 > **Related plan:** [Search for Servers by Name and Description](./server-name-description-search.md) — required by: server-search activation reuses identity-keyed window opening and captured-type navigation.
 
 > **Related plan:** [Client Window Server Header](./client-window-server-header.md) — follow-up: displays the fixed server identity as a CID alongside the server name and read-only endpoint.
