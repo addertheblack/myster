@@ -1,5 +1,7 @@
 # Myster 3DNS - Part 1a: Core Data Structures
 
+> **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — extended by: selects eligible addresses during the CID walk.
+
 Companion plans:
 
 - [Myster 3DNS - Part 1b: Tracker UI Integration](myster-3dns-part-1b.md)

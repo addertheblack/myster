@@ -33,38 +33,16 @@
     - Later. Review direct MysterAddress(InetAddress, int) port validation.
       Text input now requires 1–65535. Check callers for zero or negative sentinel
       values before tightening the typed constructor. See docs/impl_summary/ipv6-endpoints.md.
-    - P2. Fix TCP Top Ten to match UDP's one best address per server (D-007).
-      Apply TCP's private-type access check to UDP. Share selection and list encoding.
-      Compare both responses for equal inputs, including nonmembers and dual-stack peers.
-      Filter wildcards from discovery replies before publication. Return one address
-      per server in Top Ten and 3DNS. Prefer the incoming family when both exist and otherwise return
-      the sole available family. Skip unsupported results locally in mixed lists.
-      Test that a malformed Top Ten address fails with UnknownHostException at
-      conversion and that the other entries still work. In 3DNS, parse the /ip field
-      as a numeric IP without DNS and reject malformed IPs and ports as bad packets.
-      Keep TCP and UDP 101 one-way. Use the same stats card for 101 replies and
-      both directions of UDP 102, including minimal replies. Require the sender's
-      listening /Port (int), the actual target /Destination (String) and the sender's
-      own /publicAddresses (String[]) on the wire. Each string represents one
-      MysterAddress. Include both families when known or [] when none are known.
-      See D-003 and D-008 through D-010.
-      Preserve the tracker fallback to port 6669 for missing, mistyped or out-of-range
-      /Port fields in replies. Exercise the fallback through the 101 and 102 codecs.
-      Normalize IPv4-mapped addresses and filter out LAN and other special-purpose
-      addresses before recording /Destination or UPnP observations, advertising our
-      /publicAddresses or probing entries received from peers. Test excluded ranges,
-      mixed arrays and repeated LAN exchanges without disrupting local discovery.
-      Test IPv4 and IPv6 multicast. Never learn, advertise or probe multicast groups
-      as peer addresses. Keep multicast working for mDNS discovery.
-      Never publish an outbound UDP mapping as a verified listener.
-      Fix stats port correction and cleanup so a verified external port survives a
-      different local /Port. Test double NAT and distinguish discovery-only port 6669.
-      Fix MysterTypeServerList.getTop(x), which ignores x. Count each returned server
-      once. Test exact and neighboring 3DNS matches for both request families.
+    - P2. See docs/impl_summary/ipv6-peer-exchange.md. Upgrade the seed and peers
+      together. Test a clean-profile crawl with a real dual-stack seed and server
+      from each family. Query Top Ten and 3DNS from another peer. Repeat after
+      dropping one path and after a port change. Check same-port TCP/UDP forwarding
+      through a router and confirm temporary UDP ports never become service ports.
     - P3. Keep the wildcard bindings. Check IPv6-only startup, replace the hardcoded
       127.0.0.1 in MysterLinkService and verify failed port changes preserve service.
       Exercise ping, stats, TLS and file transfer on Linux, macOS and Windows.
-    - P4. Verify the bootstrap host myster.ddnsgeek.com has reachable IPv6 TCP and UDP
+    - P4. The P2 resolver returned no AAAA answer on 2026-12-19.
+      Verify the bootstrap host myster.ddnsgeek.com has reachable IPv6 TCP and UDP
       service. Try alternate DNS results and test discovery and search with an empty profile.
       Fix file search completion when the last UDP search fails. The EDT queues TCP
       fallback registration, so searchOver can fire before the fallback starts.

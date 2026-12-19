@@ -1,5 +1,7 @@
 # Myster 3DNS - Part 2b: Candidate Identity Verification
 
+> **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — required by: keeps identity verification after filtering unsupported addresses.
+
 Prerequisites and follow-on plans:
 
 - [Part 2a: FIND_CLOSEST Protocol and Expected-Key Hook](myster-3dns-part-2a.md)

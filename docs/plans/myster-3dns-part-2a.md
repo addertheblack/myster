@@ -1,5 +1,7 @@
 # Myster 3DNS - Part 2a: FIND_CLOSEST Protocol and Expected-Key Hook
 
+> **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — extended by: chooses one address per candidate using the caller’s family.
+
 Prerequisites and follow-on plans:
 
 - [Part 1a: Core Data Structures](myster-3dns-part-1a.md)

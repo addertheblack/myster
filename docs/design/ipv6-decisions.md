@@ -77,18 +77,17 @@ connection establishment or read-only probes. Never blindly replay a message or 
 
 ## D-007 · Top Ten parity · Resolved
 
-The user confirmed UDP has the intended address selection behavior. Change TCP to return
-one best eligible address per server, even when several addresses are up. Apply D-003's
-family preference on both transports. Keep TCP's private-type access check and apply it
-to UDP too. Share selection and list encoding so identical inputs produce the same ordered
-results, including empty replies. Transport framing remains separate.
+UDP established the one-address-per-server rule. Both transports now use
+`TopTenReply` for D-003 family preference, private-type access and list encoding.
+Identical inputs produce the same ordered results, including empty replies. Transport framing remains separate.
 
 ## D-008 · Server stats `/Destination` · Resolved
 
 The sender writes the target `MysterAddress` to `/Destination` as a MessagePak `String`.
 This covers 102 requests and replies, plus TCP and UDP 101 replies under D-010, including
-minimal replies. The 102 request can reveal a forwarded port. A reply reports the client's
-source IP and port. The port may be ephemeral. Neither proves inbound service reachability.
+minimal replies. The 102 request can reveal the public IP used to contact the server.
+A reply reports the client's source IP and port. The port may be ephemeral.
+Neither observation establishes the sender's listening port.
 Always send the actual `/Destination`. Before recording an observation, the receiver
 filters out LAN addresses, multicast groups at every scope and other special-purpose
 addresses. It continues processing the rest of the card and preserves valid LAN routes.
@@ -104,9 +103,12 @@ on send and receipt. Send `[]` when none qualify. After bootstrap,
 a dual-stack tracker should know both verified routes for one CID when available.
 Single-stack trackers keep only their supported family. No second crawl is needed.
 
-Keep `/publicAddresses` separate from the configured `/Port` and the per-message
-`/Destination`. Verify new routes before publication. Preserve the working route if a peer
-has no hints or verification fails.
+Myster has one configured service port. LAN discovery and internet card exchange use
+`/Port` to tell peers which port to contact. TCP and UDP forwarding must preserve it.
+Separate internal and external ports are out of scope. Every `/publicAddresses` entry
+uses that same port. Keep the actual target port in `/Destination` even when it differs.
+Verify new routes before publication. Preserve the working route if a peer has no hints
+or verification fails.
 
 ## D-010 · Coordinated upgrade and one stats schema · Resolved
 
@@ -119,3 +121,6 @@ the requester cannot yet supply stats. A failed 102 does not trigger a downgrade
 Every card describes the sender's server. Require the same `/Port`, `/Destination` and
 `/publicAddresses` fields in both directions, including minimal replies while file lists
 initialize. A LAN-only server can answer either query with an empty `/publicAddresses` array.
+Senders always supply a valid listening port. Preserve the receiver's 6669 fallback
+for a missing, mistyped or out-of-range `/Port` in 101 and 102 replies. Reject a 102
+request with an invalid or missing port.

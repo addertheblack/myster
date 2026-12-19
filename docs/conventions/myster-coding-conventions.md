@@ -548,6 +548,16 @@ An IPv6 literal with an explicit port needs brackets. Keep formatting in `Myster
 JDK 26 leaves zero runs expanded and accepts some overlong groups such as `00001`.
 See the [IPv6 compatibility design](../design/ipv6.md#addresses).
 
+`IdentityTracker.getBestAddress()` can return a down address for a local retry.
+Use `selectDiscoveryAddress` for a referral. It requires a verified, live address
+and applies requester visibility and family preference. A ping alone cannot verify a CID.
+Use `MysterAddressStringParser.parseNumeric` for numeric stats strings and `parseIp`
+for 3DNS fields with a separate port. Neither permits DNS. Top Ten still accepts names,
+so keep that resolution on a worker. Use `PeerAddressPolicy.supports` for local attempts
+and `isPublic` for public hints. Private addresses can still work on the LAN.
+For the actual remote TCP port use `context.socket().getPort()`. The address in
+`ConnectionContext` can carry the default Myster port.
+
 ### Domain-Specific CID Types
 
 Use `MysterTypeCid` for the compact identity derived from a type public key and `ServerCid` for

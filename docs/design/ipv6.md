@@ -112,15 +112,10 @@ when all candidates fail. Audit Add Server, messages, startup, picker and crawle
 
 ## Peer exchange
 
-**Top Ten parity (D-007).** Change TCP `MysterServerLister` to follow UDP's one-best-address
-rule. Its current loop over all live addresses can list one server multiple times. Keep TCP's
-private-type access check and apply it to UDP `TopTenDatagramServer` as well. Both handlers
-should share selection and list encoding. Prefer `getBestAddress()` within the eligible
-family. If that address is ineligible, select another eligible route or omit the server.
-Test that a server with two live IPv4 addresses produces the same single entry over both
-transports, then repeat with a dual-stack server using each request family. Apply the
-same byte budget to both transports, allowing for UDP framing and encryption. Compare actual
-decoded replies for public, private member, nonmember, empty and size-limited cases.
+**Top Ten parity (D-007).** TCP `MysterServerLister` and UDP `TopTenDatagramServer`
+use `TopTenReply` for private-type access, ranked selection and UTF encoding. The limit
+is 100 distinct servers or 4096 payload bytes including the empty terminator, whichever
+comes first. A skipped server consumes no slot. Only transport framing differs.
 
 **One address per server (D-003).** Apply the same rule to TCP and UDP Top Ten and
 each [3DNS](Myster%203DNS.md) exact or neighbor candidate. First select live, verified,
@@ -194,13 +189,15 @@ cards and have the same meaning from the sender's perspective in either directio
 Each address string represents one numeric IP and port using the D-002 syntax, for example
 `"203.0.113.8:8000"` or `"[2001:db8::8]:8000"`. Use MessagePak's `putString` for
 `/Destination` and `putStringArray` for `/publicAddresses`. Parse each string as a
-`MysterAddress` on receipt. Bound the size of `/publicAddresses` and reject malformed
-or missing required fields before changing tracker state.
+`MysterAddress` on receipt. Bound the size of `/publicAddresses` and validate the fields
+before changing tracker state. Reject malformed or missing fields with one exception.
+On a 101 or 102 **reply**, use 6669 for a missing, mistyped or out-of-range `/Port`.
+An incoming 102 **request** still requires a valid port in 1–65535.
 Keep the observed peer route and configured port available for ordinary discovery.
 No legacy decoder, capability negotiation or retry of a failed 102 as 101 is required.
 
-For example, A and B both listen on 6669. A knows no public address yet. B knows that
-two routers forward its public port 8000 to 6669. A sends a UDP 102 request to
+For example, A listens on 6669 and knows no public address yet. B listens on 8000
+and its router forwards TCP and UDP port 8000 to port 8000 on B. A sends a UDP 102 request to
 `203.0.113.8:8000`. B receives the packet from `198.51.100.4:53124`. The documentation
 addresses here stand in for public IPs. The public address filter excludes the literal
 example addresses.
@@ -208,10 +205,10 @@ example addresses.
 | Card | `/Port` | `/Destination` | `/publicAddresses` |
 |---|---|---|---|
 | A → B request | `6669` | `"203.0.113.8:8000"` | `[]` |
-| B → A reply | `6669` | `"198.51.100.4:53124"` | `["203.0.113.8:8000"]` |
+| B → A reply | `8000` | `"198.51.100.4:53124"` | `["203.0.113.8:8000"]` |
 
-B learns which public address A used to reach it. A learns how its outbound traffic
-appears to B. Port 53124 might only work for replies from B.
+B replies to A on port 53124. For a new connection to A, B tries the observed IP
+at A's advertised port 6669. A learns how its outbound traffic appears to B.
 
 For a 102 request, use the resolved target in `MysterDatagramImpl` before encoding and
 encryption. For UDP replies, use `transaction.getAddress()` before substituting the
@@ -237,11 +234,10 @@ the rest of the card and keep valid LAN routes available for local use.
 Keep a bounded, expiring local record of public observations by address, port, direction,
 network and reporting peer. Distinguish repeated reports by one peer from independent
 observations. Prefer a current public UPnP mapping or a corroborated inbound
-destination over a reply-only source mapping. An observed public IP can suggest a candidate
-at the configured service port. Never assume an ephemeral UDP port accepts new sessions.
+destination over a reply-only source mapping. Pair each observed public IP with the
+configured service port for advertisement. Never assume an ephemeral UDP port accepts new sessions.
 Discard stale hints on interface, mapping or port changes. An IPv4 exchange alone cannot
 discover an unknown IPv6 address. It can carry an IPv6 candidate already learned elsewhere.
-No incoming report can discover an arbitrary forwarded port that no peer has tried.
 
 **Sharing our own routes.** Apply the same filter to our own addresses before including
 them in `/publicAddresses`. Avoid exposing unrelated interfaces or rotating privacy
@@ -257,12 +253,13 @@ expected-key UDP stats exchange. Confirm the same identity at the candidate befo
 it through Top Ten or 3DNS. An IPv4-only intermediary cannot verify an IPv6 candidate.
 Do not let one failed alternate displace a working address.
 
-**Port correction.** Today `MysterServerPoolImpl.serverStatsCallback` corrects the contacted
-port to `/Port` and `MysterServerImplementation.refreshStats` removes other ports. Preserve
-independently verified external service addresses alongside local ones. A reply on the
-discovery-only port 6669 still redirects to the main service. A successful ping and stats
-exchange alone cannot distinguish that listener from a forwarded main port. Resolve this
-before promotion, for example by checking a main-service operation with the expected key.
+**Port correction.** Keep one configured service port for LAN and internet access.
+Router forwarding must preserve that port for TCP and UDP. Separate external port
+configuration is outside the IPv6 project. Keep `MysterServerPoolImpl.serverStatsCallback`'s
+correction to `/Port`. For example, a LAN discovery reply from 6669 advertising 8000
+points to the same IP on 8000. During a 102 exchange, combine the observed sender IP
+with its advertised service port. Skip individual `/publicAddresses` entries whose
+port disagrees with `/Port`. Preserve healthy siblings when a verification fails.
 
 Test one decoder against TCP 101, UDP 101 and both UDP 102 cards over IPv4 and IPv6.
 Check the MessagePak fields before parsing addresses. Each sender's `/Destination` must
@@ -277,13 +274,14 @@ Repeated reports and UPnP results must never add excluded addresses to public ob
 or advertisements. Verify that LAN discovery still works and a mixed `/publicAddresses`
 array triggers verification only for eligible entries. Include positive cases for both families.
 Check minimal replies, missing required fields, conflicting observations,
-outbound-only UDP mappings, double NAT, discovery-only listeners, changed mappings and a
+outbound-only UDP mappings, same-port forwarding, LAN discovery on 6669, port changes and a
 dual-stack peer verifying and sharing an IPv6 alternate learned over IPv4 in one crawl.
 
 ## Discovery
 
-**Internet.** Tracker.LAST_RESORT currently contains only `myster.ddnsgeek.com`. Its live
-AAAA record and inbound TCP and UDP service are unverified. Check early with the seed operator.
+**Internet.** Tracker.LAST_RESORT currently contains only `myster.ddnsgeek.com`. The resolver
+used for P2 returned no AAAA answer on 2026-12-19. Verify DNS and inbound TCP and UDP
+service with the seed operator.
 Provision a reachable dual-stack onramp or separate family seeds before release. After first
 contact, learn alternate addresses through stats. Use controlled A-only, AAAA-only and
 mixed fixtures, then verify the shipped seed from an independent IPv6-only network. No cached
@@ -297,6 +295,8 @@ reply matching. Treat IPv6 unique-local addresses as private, link-local as scop
 unicast as potentially public. Keep IPv4 subnet ping strictly IPv4. Never enumerate an IPv6
 subnet. Do not widen TransactionManager's LAN exception by changing a shared predicate.
 
+A Linux probe started JmDNS 3.6.5 on one IPv6 link-local interface. P5 still needs to
+verify announcements and discovery between two hosts, including Wi-Fi.
 Bind JmDNS on eligible up, multicast-capable local interfaces, including IPv6-only links.
 Keep the existing service type and actual port. MysterMdnsDiscovery currently selects the first
 record and concatenates address and port. Construct typed addresses for every usable record,
@@ -348,12 +348,12 @@ restored windows after restart, especially a server reachable only on the other 
 ## Delivery order and release checks
 
 Each slug names a proposed pair under `docs/plans/<slug>.md` and
-`docs/impl_summary/<slug>.md`. Only the linked plan exists. No project has shipped.
+`docs/impl_summary/<slug>.md`. Links mark available plans and results. No project has shipped.
 
 | Project | Depends on | Independently checkable result |
 |---|---|---|
 | P1 [Address parsing and formatting](../plans/ipv6-endpoints.md) · [Results](../impl_summary/ipv6-endpoints.md) | None | Implemented. Automated checks cover canonical text, key equality, header copy, saved addresses, partial file restoration and DNS outside the EDT. Live network checks remain in P2–P6. |
-| P2 ipv6-peer-exchange | P1 | Test the [selection matrix](#peer-exchange) for both Top Ten transports and 3DNS. Verify [shared stats](#shared-stats-format-for-101-and-102) on TCP/UDP 101 replies and UDP 102 requests and replies, including startup and no public candidates. Start seed and JmDNS feasibility checks immediately. |
+| P2 [Peer exchange](../plans/ipv6-peer-exchange.md) · [Results](../impl_summary/ipv6-peer-exchange.md) | P1 | Implemented. Controlled peers passed all four bootstrap cases, shared stats and discovery selection. 156 focused tests passed with IPv4 forced and again with IPv6 preferred. Live multi-host bootstrap, path failure and router forwarding remain open. |
 | P3 ipv6-transports | P1–P2 | Run the shared wildcard tests from [Connections](#connections). Verify IPv4-only, IPv6-only and dual-stack ping, stats, TLS browse and direct transfer at 6669 and a changed port, including restart and failed rebind. |
 | P4 ipv6-bootstrap-search | P2–P3 | Verify the [post-bootstrap tracker matrix](#what-success-looks-like) from one crawl. Test one family timing out in each direction, wrong keys, cancellation and a DNS name with multiple answers. |
 | P5 ipv6-lan | P2–P3, can overlap P4 | Two LAN machines discover each other, withdraw and rejoin in all three modes. Include scoped IPv6 links, dual-stack deduplication and the [Wi-Fi tests](#wi-fi-tests). |
@@ -377,9 +377,9 @@ verifies an IPv4 request can receive an IPv6 exact candidate with port 7000 alon
 an IPv4 neighbor. MessagePak keeps `/ip` as raw text and `/port` as an integer.
 The 3DNS reader constructs the address directly.
 
-These in-memory tests pass with default JVM settings and with IPv4 forced. P2 still
-needs to implement family preference when both routes exist, TCP/UDP selection parity
-and local filtering of unsupported routes.
+[P2 tests](../impl_summary/ipv6-peer-exchange.md) cover family preference, identical TCP/UDP
+Top Ten payloads, exact and neighboring 3DNS results and local filtering. Controlled
+exchanges cover one initial contact from either family. P4 still needs a live crawl.
 
 ### D-005 integration results
 
@@ -401,9 +401,9 @@ case also passes with IPv4 forced. Bounding the queue of waiting sockets remains
 
 - **Resolved architecture.** D-001 through D-010 cover scope, addresses, transport, selection,
   Top Ten parity and shared stats for 101 and 102.
-  P1 implements the unscoped address contract. Prefer current sockets, tracker, framing and mDNS service over new
+  P1 implements the unscoped address contract. P2 implements peer exchange. Prefer current sockets, tracker, framing and mDNS service over new
   infrastructure. Coordinate the protocol upgrade across the network, including the onramp.
-- **Blockers.** No design blocker for P1. P2 must distinguish forwarded service ports from discovery-only ports. Public IPv6 bootstrap is a release dependency.
+- **Blockers.** Public IPv6 bootstrap is a release dependency.
   Check DNS and service ownership before P4.
 - **Assumptions.** Extend wildcard validation across supported desktops in P3 and verify
   IPv6 multicast in the early P5 probe. Test single-stack discovery and propagation with
@@ -412,9 +412,9 @@ case also passes with IPv4 forced. Bounding the queue of waiting sockets remains
   P5 needs a discovery path for an isolated IPv6-only LAN if Wi-Fi blocks mDNS but allows
   direct connections. Verify the ASUS behavior before choosing a fallback.
   All Must Haves still need end-to-end verification. The riskiest integration cases
-  are cold start, scoped resume and forwarded public ports.
+  are cold start, scoped resume and learning both address families from one crawl.
 - **Deferred.** Detailed plans follow actual prior results. Cross-family translation and automated
   IPv6 firewall changes remain outside the proposed scope.
 
-P2 can be planned using D-003 and D-008 through D-010. Finalize the shared
-card encoding and verify both stats operations before deploying the upgrade.
+[P2](../plans/ipv6-peer-exchange.md) applies D-003 and D-007 through D-010.
+Verify port correction and both stats operations before deploying the upgrade.

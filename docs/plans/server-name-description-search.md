@@ -1,5 +1,7 @@
 # Search for Servers by Name and Description
 
+> **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — extended by: keeps single-stack crawls working with mixed address lists.
+
 **Feature slug:** `server-name-description-search`
 
 **Date:** 2026-11-11

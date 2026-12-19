@@ -1,5 +1,7 @@
 # Myster 3DNS - Part 3: Iterative CID Resolution
 
+> **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — extended by: skips unsupported address families before querying.
+
 Prerequisites and follow-on plan:
 
 - [Part 2a: FIND_CLOSEST Protocol and Expected-Key Hook](myster-3dns-part-2a.md)

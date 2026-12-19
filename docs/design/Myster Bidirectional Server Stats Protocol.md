@@ -11,7 +11,7 @@ TCP section `101` and UDP transaction `101` remain one-way requests. They let a
 client retrieve stats without supplying its own card. Normal pool refresh uses
 `102` without retrying a failed exchange as `101`.
 
-## Planned shared card for 101 and 102
+## Shared card for 101 and 102
 
 The [coordinated IPv6 upgrade](ipv6.md#shared-stats-format-for-101-and-102) uses one
 MessagePak schema for TCP and UDP `101` replies and both cards in UDP `102`. The
@@ -20,12 +20,21 @@ file lists initialize. Earlier protocol versions are outside the upgrade require
 
 The requester and responder each describe their own server using the same fields.
 Every full or minimal card requires all three address fields.
+A receiver substitutes 6669 if the `/Port`
+in a reply is absent, mistyped or outside 1–65535. A 102 request with the same
+defect fails with `BadPacketException`.
 
 | Field | MessagePak wire type | Meaning |
 |---|---|---|
 | `/Port` | `int` | The sender's Myster listening port. |
 | `/Destination` | `String` | The IP address and port the sender is sending this card to. |
 | `/publicAddresses` | `String[]` | The public addresses the sender believes peers can use to reach its own server. |
+
+Myster uses one service port on the LAN and externally. TCP and UDP forwarding
+must preserve that port. A LAN discovery reply on 6669 advertises the main service
+port in `/Port`. A 102 recipient uses the sender's observed IP and `/Port` to contact
+its server. Each `/publicAddresses` entry uses that same service port. Skip an entry
+with a conflicting port and continue processing the card.
 
 Each string represents one `MysterAddress`, for example `"[2001:db8::8]:8000"`.
 Always send the actual `/Destination`, including on a LAN. Exclude LAN addresses,
@@ -35,7 +44,18 @@ process the rest of the card.
 Include both IPv4 and IPv6 in `/publicAddresses` when known. Send `[]` when none are
 known. Trackers verify each supported address before publishing it under the sender's CID.
 
-## Current transaction 102 wire contract
+`ServerStatsCard` accepts up to eight public addresses and at most 64 characters per
+address string. Decoding uses numeric IPs only. Missing fields, invalid syntax, incorrect
+types or exceeded bounds reject the card, subject to the reply port fallback above.
+
+Only authenticated reports feed `PublicAddressObservations`. A report must match the
+transport family. Keep up to 64 reports for 30 minutes. Prefer a confirmed same-port
+IPv4 UPnP mapping, then inbound destinations confirmed by distinct peers at different
+source IPs. An observed temporary source port can supply an IP only. Advertise that
+IP at the configured service port. Interface and port changes invalidate old reports.
+Changing an IPv4 mapping leaves IPv6 observations intact.
+
+## Transaction 102 wire contract
 
 The request and successful response each contain one length-prefixed
 MessagePak using the `ServerStats` field paths. `/Port` is required and must be
@@ -51,8 +71,8 @@ transaction `101`, which does not require a local card. If the transaction
 illegal state rather than constructing a partial request.
 
 A transaction `102` responder whose file lists are not initialized sends a
-minimal response containing `/Port` plus available `/Identity` and
-`/ServerName` and `/ServerDescription`. A malformed payload, invalid port, or malformed encoded identity
+minimal response containing all three address fields and available identity,
+name and description. A malformed payload, invalid port, or malformed encoded identity
 rejects the request without suggesting an address to the pool.
 
 ## Address and CID discovery
@@ -63,19 +83,18 @@ the corrected address and `PublicKeyIdentity` to the address/identity overload
 of `MysterServerPool.suggestAddress(...)`. An anonymous card uses the existing
 address-only operation.
 
-The pair is a discovery hint, not trusted pool state. `MysterServerPoolImpl`
-performs a callback transaction `102` using
-`ParamBuilder.withExpectedServerPublicKey(...)`. The request is encrypted to
-the advertised key, and the returned `/Identity` must match that key byte for
-byte before existing server creation/update and listener behavior runs.
+The pool checks the suggested address with a TCP ping over TLS and a stats exchange
+using the expected public key. The returned `/Identity` must match. On first contact the
+TLS peer supplies the key. A discovery listener can direct a check to the advertised
+service port once. The corrected address must pass the checks there.
 
-`IdentityTracker` currently stores one identity per exact `MysterAddress`.
-Adding a different CID at the same IP/port removes the previous association;
-its `getIdentity(address)` API is singular and the pool's in-flight refreshes
-are also keyed only by address. The bidirectional-stats path now carries an explicit
-address/CID pair through verification, but simultaneous retention of multiple
-CIDs at one exact socket address requires a separate tracker API/data-model
-change.
+`IdentityTracker` retains one identity per exact `MysterAddress`. One identity may have
+many addresses. In-flight checks are keyed by address and expected key. An authenticated
+card may suggest public alternatives for that key. The pool caps pending alternatives at
+64, with up to eight active globally and two per key. It remembers up to 512 recent checks
+for a 60-second cooldown. Alternate checks cannot trigger further expansion. Only live,
+verified addresses are eligible for referrals. Restored addresses need verification again.
+See [P2 results](../impl_summary/ipv6-peer-exchange.md).
 
 If the original card arrived through the encrypted datagram wrapper with a
 verified caller CID, the handler also requires that CID to equal the CID
