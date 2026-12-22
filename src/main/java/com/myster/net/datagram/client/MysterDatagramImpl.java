@@ -7,12 +7,15 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import com.general.thread.PromiseFuture;
+import com.myster.access.AccessListReader;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.hash.FileHash;
 import com.myster.cid.ServerCid;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.MysterDatagram;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.datagram.BadPacketException;
@@ -47,6 +50,9 @@ public class MysterDatagramImpl implements MysterDatagram {
     private final Identity identity;
     private final FileTypeListManager fileManager;
 
+    private final PublicAddressObservations observations;
+    private final AccessListReader access;
+
     public MysterDatagramImpl(TransactionManager transactionManager,
                               UDPPingClient pingClient,
                               PublicKeyLookup lookup,
@@ -54,7 +60,11 @@ public class MysterDatagramImpl implements MysterDatagram {
                               Supplier<String> serverDescription,
                               Supplier<Integer> serverPort,
                               Identity identity,
-                              FileTypeListManager fileManager) {
+                              FileTypeListManager fileManager,
+                              PublicAddressObservations observations,
+                              AccessListReader access) {
+        this.access = access;
+        this.observations = observations;
         this.transactionManager = transactionManager;
         this.pingClient = pingClient;
         this.lookup = lookup;
@@ -98,7 +108,7 @@ public class MysterDatagramImpl implements MysterDatagram {
 
     @Override
     public PromiseFuture<MessagePak> getServerStats(final ParamBuilder params) {
-        return doSection(params, new ServerStatsDatagramClient());
+        return doSection(params, new ServerStatsDatagramClient(observations));
     }
 
     @Override
@@ -107,13 +117,19 @@ public class MysterDatagramImpl implements MysterDatagram {
             return getServerStats(params);
         }
 
-        return doSection(params, new BidirectionalServerStatsDatagramClient(
-            serverName.get(),
-            serverDescription.get(),
-            serverPort.get(),
-            identity,
-            fileManager
-        ));
+        var server = new ServerStatsCard.LocalServer(serverName.get(),
+                                                     serverDescription.get(),
+                                                     serverPort.get(),
+                                                     identity,
+                                                     access,
+                                                     observations);
+
+        return doSection(params,
+                         new BidirectionalServerStatsDatagramClient(server,
+                                                                    fileManager,
+                                                                    extractAddress(params),
+                                                                    params.getExpectedServerPublicKey()
+                                                                          .map(ServerCid::fromPublicKey)));
     }
 
     private boolean hasInitializedLocalServerStats() {

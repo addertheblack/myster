@@ -15,6 +15,8 @@ import com.myster.hash.FileHash;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
 import com.myster.net.MysterSocket;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.MysterStream;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.stream.client.msdownload.MSDownloadLocalQueue;
@@ -30,6 +32,7 @@ import com.myster.type.join.TypeJoinStatus;
 public class MysterStreamImpl implements MysterStream {
     private static final int MAX_DISCOVERED_KEYS = 512;
 
+    private final PublicAddressObservations observations;
     private final MSDownloadLocalQueue downloadQueue;
     private final Function<MysterAddress, Optional<PublicKey>> cachedKeys;
     private final Map<MysterAddress, PublicKey> discoveredKeys = new LinkedHashMap<>(16, .75f, true);
@@ -37,6 +40,13 @@ public class MysterStreamImpl implements MysterStream {
     /** Shares the existing server-key cache; discovery itself uses the socket's stats section. */
     public MysterStreamImpl(MSDownloadLocalQueue downloadQueue,
                             Function<MysterAddress, Optional<PublicKey>> cachedKeys) {
+        this(downloadQueue, cachedKeys, new PublicAddressObservations());
+    }
+
+    public MysterStreamImpl(MSDownloadLocalQueue downloadQueue,
+                            Function<MysterAddress, Optional<PublicKey>> cachedKeys,
+                            PublicAddressObservations observations) {
+        this.observations = observations;
         this.downloadQueue = downloadQueue;
         this.cachedKeys = java.util.Objects.requireNonNull(cachedKeys, "cachedKeys");
     }
@@ -83,7 +93,7 @@ public class MysterStreamImpl implements MysterStream {
 
     private PublicKey downloadKeyFromServer(MysterSocket socket) throws IOException {
         MessagePak stats = getServerStats(socket);
-        PublicKey verifiedKey = stats.getByteArray(com.myster.net.stream.server.ServerStats.IDENTITY)
+        PublicKey verifiedKey = stats.getByteArray(ServerStatsCard.IDENTITY)
                 .flatMap(com.myster.identity.Util::publicKeyFromBytes)
                 .orElseThrow(() -> new IOException("Server stats did not contain a public key"));
         PublicKey peerKey = socket.getAuthenticatedPeerKey()
@@ -124,7 +134,7 @@ public class MysterStreamImpl implements MysterStream {
 
     @Override
     public MessagePak getServerStats(MysterSocket socket) throws IOException {
-        return StandardSuiteStream.getServerStats(socket);
+        return StandardSuiteStream.getServerStats(socket, observations);
     }
     
     @Override

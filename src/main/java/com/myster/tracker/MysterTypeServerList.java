@@ -84,22 +84,11 @@ class MysterTypeServerList implements ServerList {
         sort();
     }
 
-    /**
-     * Returns a String array of length the requested number of entries. Note: It's possible for the
-     * list to have fewer entries than requested.. IN that case the rest of the array will be null.
-     * 
-     * This function will not return any items from the list that aren't currently "up" ie: That
-     * cannot be connected to because they are down or the user isn't connected to the internet.
-     */
+    /** Up to x live, tried servers in rank order. Nonpositive limits return an empty array. */
     public synchronized MysterServer[] getTop(int x) {
-        List <MysterServer> servers = new ArrayList<>();
-
-        for (MysterServer value : mapOfServers.values()) {
-            if (value.isUp() && (!value.isUntried())) {
-                servers.add(value);
-            }
-        }
-        return servers.toArray(MysterServer[]::new);
+        return mapOfServers.values().stream()
+                .filter(server -> server.isUp() && !server.isUntried())
+                .limit(Math.max(0, x)).toArray(MysterServer[]::new);
     }
 
     /**

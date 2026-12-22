@@ -19,14 +19,12 @@ request for `101` still carries no card. All replies use the same minimal form w
 file lists initialize. Earlier protocol versions are outside the upgrade requirements.
 
 The requester and responder each describe their own server using the same fields.
-Every full or minimal card requires all three address fields.
-A receiver substitutes 6669 if the `/Port`
-in a reply is absent, mistyped or outside 1–65535. A 102 request with the same
-defect fails with `BadPacketException`.
+Every full or minimal card requires `/Destination` and `/publicAddresses`.
+An omitted `/Port` means 6669 in either direction.
 
 | Field | MessagePak wire type | Meaning |
 |---|---|---|
-| `/Port` | `int` | The sender's Myster listening port. |
+| `/Port` | `int` | The sender's Myster listening port, default 6669. |
 | `/Destination` | `String` | The IP address and port the sender is sending this card to. |
 | `/publicAddresses` | `String[]` | The public addresses the sender believes peers can use to reach its own server. |
 
@@ -44,6 +42,12 @@ process the rest of the card.
 Include both IPv4 and IPv6 in `/publicAddresses` when known. Send `[]` when none are
 known. Trackers verify each supported address before publishing it under the sender's CID.
 
+`ServerStatsCard` owns the field paths, full and minimal builders, file-count visibility
+and address validation. Both builders return a complete MessagePak for the specific
+recipient. TCP and UDP responders use `ServerStatsCard.reply` to select the startup
+fallback. The UDP 102 requester always uses the full builder. `ServerStats` handles
+TCP section 101 only.
+
 `ServerStatsCard` accepts up to eight public addresses and at most 64 characters per
 address string. Decoding uses numeric IPs only. Missing fields, invalid syntax, incorrect
 types or exceeded bounds reject the card, subject to the reply port fallback above.
@@ -58,7 +62,7 @@ Changing an IPv4 mapping leaves IPv6 observations intact.
 ## Transaction 102 wire contract
 
 The request and successful response each contain one length-prefixed
-MessagePak using the `ServerStats` field paths. `/Port` is required and must be
+MessagePak using the `ServerStatsCard` field paths. When present, `/Port` must be
 within `1..65535`. `/Identity` contains the encoded RSA public key when an
 identity is available. Name, description, version, uptime, speed, and file counts
 are included when available. `/ServerDescription` is a string limited to 255
@@ -85,15 +89,21 @@ address-only operation.
 
 The pool checks the suggested address with a TCP ping over TLS and a stats exchange
 using the expected public key. The returned `/Identity` must match. On first contact the
-TLS peer supplies the key. A discovery listener can direct a check to the advertised
-service port once. The corrected address must pass the checks there.
+TLS peer supplies the key. Each check contacts the exact IP and port supplied.
+If the discovery listener advertises another service port, the pool records that
+address without issuing a second stats request. It becomes eligible for referrals
+when a later check verifies the identity at that port.
 
 `IdentityTracker` retains one identity per exact `MysterAddress`. One identity may have
-many addresses. In-flight checks are keyed by address and expected key. An authenticated
-card may suggest public alternatives for that key. The pool caps pending alternatives at
-64, with up to eight active globally and two per key. It remembers up to 512 recent checks
-for a 60-second cooldown. Alternate checks cannot trigger further expansion. Only live,
-verified addresses are eligible for referrals. Restored addresses need verification again.
+many addresses. The observed address and each additional address on an authenticated
+card go through `suggestAddress` under the same key. The card decoder filters public
+claims. The pool accepts supported LAN and public addresses, checks the dead-address
+cache and remembers up to 512 address/key pairs for a 60-second suggestion cooldown.
+The cooldown schedules no retries. Explicit resolution bypasses both caches.
+
+A verified reply can supply further addresses. Known live addresses require no new
+stats exchange and matching in-flight checks share one result. Only live, verified
+addresses are eligible for referrals. Restored addresses need verification again.
 See [P2 results](../impl_summary/ipv6-peer-exchange.md).
 
 If the original card arrived through the encrypted datagram wrapper with a
@@ -119,7 +129,7 @@ then discovery handlers are reinstalled so migration cannot remove them.
 
 ## Failure behavior
 
-- Reject a request whose `/Port` is missing, mistyped, or outside 1–65535.
+- Reject a request with a mistyped or out-of-range `/Port` using `BadPacketException`.
 - Use port 6669 when a decoded stats reply has a missing, mistyped, or out-of-range
   `/Port`.
 - Malformed MessagePak or encoded identity: reject the request.

@@ -48,6 +48,15 @@ class TestMysterAddressStringParser {
     }
 
     @Test
+    void parsesLinkLocalIpv6WithOrWithoutAPort() {
+        assertParsed("fe80::1", "fe80::1", 6669);
+        assertParsed("[FE80::0001]:7000", "fe80::1", 7000);
+        var expected = new MysterAddress(InetAddress.ofLiteral("fe80::1"), 7000);
+        assertEquals(expected, MysterAddressStringParser.parseNumeric("[fe80::1]:7000").orElseThrow());
+        assertEquals(expected, MysterAddressStringParser.parseIp("fe80::1", 7000).orElseThrow());
+    }
+
+    @Test
     void invalidSyntaxCannotFallThroughToDns() {
         assertTrue(MysterAddressStringParser.parse(null).isEmpty());
         for (String invalid : List.of("", " ", ":", ":7000", "example.com:", "host:1.0", "host:0",
@@ -56,7 +65,7 @@ class TestMysterAddressStringParser {
                 "[]", "[example.com]", "[127.0.0.1]:80", "[::1", "[[::1]]", "[::1]]:1",
                 "[::1]:80/", "[::1]extra", "[::1]:1:1", "1:::2", "1::2::3", "1:2:3:4:5:6:7:8:9",
                 "2001:db8::00001", "00000::1", "[::ffff:0000.1.2.3]:80", "1::2:00000:3",
-                "fe80::1", "[fe80::1%en0]:7", "[::1%2]:80", "example.com%3")) {
+                "[fe80::1%en0]:7", "[::1%2]:80", "example.com%3")) {
             assertTrue(MysterAddressStringParser.parse(invalid).isEmpty(), invalid);
         }
     }

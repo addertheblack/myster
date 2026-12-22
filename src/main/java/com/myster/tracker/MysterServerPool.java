@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 import com.general.thread.PromiseFuture;
 import com.myster.cid.ServerCid;
 import com.myster.net.MysterAddress;
+import com.myster.threedns.ThreeDnsAddressCandidateSet;
 
 /**
  * This class exists to make sure that if a server is listed under many
@@ -51,6 +52,12 @@ public interface MysterServerPool {
      * @return the server's RSA public key, or empty if not found in the pool
      */
     Optional<PublicKey> lookupIdentityFromCid(ServerCid cid);
+
+    /** Returns one verified, live address visible to the observed requester. */
+    Optional<MysterAddress> selectDiscoveryAddress(MysterIdentity identity, MysterAddress requester);
+
+    /** Applies referral eligibility while walking each side of the ring, before counting results. */
+    ThreeDnsAddressCandidateSet findClosestForDiscovery(ServerCid target, int perSideLimit, MysterAddress requester);
 
     /**
      * Finds currently usable public-key identities nearest to a CID. The exact
@@ -109,11 +116,11 @@ public interface MysterServerPool {
     /**
      * Checks an address for a user-initiated lookup (including cache misses in a type-scoped crawl)
      * and completes with the exact server inserted or
-     * refreshed in this pool. Concurrent requests for the same address share in-flight work,
+     * refreshed in this pool. Concurrent requests for the same address and expected key share in-flight work,
      * but each call returns an independently cancellable future. Cancelling one request does
      * not cancel other requests or the pool-owned refresh, which may still update pool state.
      * Unlike passive suggestions, an explicit request retries addresses in the dead-address
-     * cache. Identity is derived only from the returned server stats; failures complete the
+     * cache. Keyed stats must match the authenticated TCP peer. Failures complete the
      * future exceptionally and remain eligible for a later explicit retry.
      *
      * @param address resolved address explicitly requested by the user
@@ -122,8 +129,8 @@ public interface MysterServerPool {
     PromiseFuture<MysterServer> resolveServer(MysterAddress address);
 
     /**
-     * Call this method if we've received a ping from that server.
-     * Note this method only does something if the address is a LAN address.
+     * Suggests a supported address without an explicit identity. Both overloads
+     * consult the dead-address cache and suppress repeated suggestions for one minute.
      *
      * @param address to check
      * @deprecated use {@link #suggestAddress(MysterAddress, PublicKeyIdentity)}
@@ -132,8 +139,9 @@ public interface MysterServerPool {
     void suggestAddress(MysterAddress address);
 
     /**
-     * Suggests an untrusted address/identity pair and verifies that association
-     * with an expected-key server-stats exchange before adding it to pool state.
+     * Suggests a LAN or public address under the expected identity. A check uses the
+     * supplied IP and port once. Repeated suggestions for the same address and key
+     * observe a one-minute cooldown. Explicit resolution bypasses this cooldown.
      *
      * @param address advertised server address
      * @param identity public-key identity, and therefore derived CID, claimed

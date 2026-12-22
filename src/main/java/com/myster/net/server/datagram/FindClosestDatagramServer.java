@@ -1,22 +1,16 @@
 package com.myster.net.server.datagram;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 import com.myster.cid.ServerCid;
 import com.myster.mml.MessagePak;
-import com.myster.net.MysterAddress;
-import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.threedns.ThreeDnsAddressCandidateSet;
-import com.myster.tracker.IdentityNeighborSet;
-import com.myster.tracker.MysterServer;
+import com.myster.threedns.ThreeDnsAddressCandidate;
 import com.myster.tracker.MysterServerPool;
-import com.myster.tracker.PublicKeyIdentity;
 import com.myster.transaction.Transaction;
 import com.myster.transaction.TransactionProtocol;
 import com.myster.transaction.TransactionSender;
@@ -55,19 +49,17 @@ public class FindClosestDatagramServer implements TransactionProtocol {
             int requestedLimit = request.getInt(PER_SIDE_LIMIT)
                     .orElse(ThreeDnsAddressCandidateSet.DEFAULT_PER_SIDE_LIMIT);
             int limit = ThreeDnsAddressCandidateSet.normalizePerSideLimit(requestedLimit);
-            IdentityNeighborSet neighbors = pool.findClosestByCid(new ServerCid(targetBytes), limit);
+            var neighbors = pool.findClosestForDiscovery(new ServerCid(targetBytes), limit, transaction.getAddress());
 
             MessagePak response = MessagePak.newEmpty();
             response.putInt(SCHEMA_VERSION, ThreeDnsAddressCandidateSet.SCHEMA_VERSION);
 
-            Optional<WireCandidate> exact = neighbors.exact().flatMap(this::toWireCandidate);
+            Optional<ThreeDnsAddressCandidate> exact = neighbors.exact();
             response.putInt("/exactCount", exact.isPresent() ? 1 : 0);
             exact.ifPresent(candidate -> writeCandidate(response, "/exact", candidate));
 
-            List<WireCandidate> left = toWireCandidates(neighbors.left(), limit);
-            List<WireCandidate> right = toWireCandidates(neighbors.right(), limit);
-            writeCandidates(response, "/left", left);
-            writeCandidates(response, "/right", right);
+            writeCandidates(response, "/left", neighbors.left());
+            writeCandidates(response, "/right", neighbors.right());
 
             byte[] encoded = response.toBytes();
             if (encoded.length > ThreeDnsAddressCandidateSet.MAX_RESPONSE_BYTES) {
@@ -89,49 +81,18 @@ public class FindClosestDatagramServer implements TransactionProtocol {
         }
     }
 
-    private List<WireCandidate> toWireCandidates(List<PublicKeyIdentity> identities, int limit) {
-        List<WireCandidate> candidates = new ArrayList<>(limit);
-        for (PublicKeyIdentity identity : identities) {
-            if (candidates.size() >= limit) {
-                break;
-            }
-            toWireCandidate(identity).ifPresent(candidates::add);
-        }
-        return List.copyOf(candidates);
-    }
-
-    private Optional<WireCandidate> toWireCandidate(PublicKeyIdentity identity) {
-        return pool.getCachedMysterServer(identity)
-                .filter(MysterServer::isUp)
-                .flatMap(server -> {
-                    List<MysterAddress> upAddresses = Arrays.asList(server.getUpAddresses());
-                    if (upAddresses.isEmpty()) {
-                        return Optional.empty();
-                    }
-                    MysterAddress address = server.getBestAddress()
-                            .filter(upAddresses::contains)
-                            .orElse(upAddresses.getFirst());
-                    if (!MysterAddressStringParser.isPortValid(address.getPort())) {
-                        return Optional.empty();
-                    }
-                    return Optional.of(new WireCandidate(identity, address));
-                });
-    }
-
     private static void writeCandidates(MessagePak response,
                                         String groupPath,
-                                        List<WireCandidate> candidates) {
+                                        List<ThreeDnsAddressCandidate> candidates) {
         response.putInt(groupPath + "Count", candidates.size());
         for (int index = 0; index < candidates.size(); index++) {
             writeCandidate(response, groupPath + "/" + index, candidates.get(index));
         }
     }
 
-    private static void writeCandidate(MessagePak response, String path, WireCandidate candidate) {
+    private static void writeCandidate(MessagePak response, String path, ThreeDnsAddressCandidate candidate) {
         response.putByteArray(path + "/publicKey", candidate.identity().getPublicKey().getEncoded());
         response.putString(path + "/ip", candidate.address().getIP());
         response.putInt(path + "/port", candidate.address().getPort());
     }
-
-    private record WireCandidate(PublicKeyIdentity identity, MysterAddress address) {}
 }

@@ -118,9 +118,8 @@ UDP 101 as one-way queries that work without a requester card. Use the same Mess
 card for their replies and for both directions of UDP 102. Select 101 at startup when
 the requester cannot yet supply stats. A failed 102 does not trigger a downgrade.
 
-Every card describes the sender's server. Require the same `/Port`, `/Destination` and
-`/publicAddresses` fields in both directions, including minimal replies while file lists
-initialize. A LAN-only server can answer either query with an empty `/publicAddresses` array.
-Senders always supply a valid listening port. Preserve the receiver's 6669 fallback
-for a missing, mistyped or out-of-range `/Port` in 101 and 102 replies. Reject a 102
-request with an invalid or missing port.
+Every card describes the sender's server. Require `/Destination` and `/publicAddresses`
+in both directions, including minimal replies while file lists initialize. A LAN-only
+server can answer either query with an empty `/publicAddresses` array.
+An omitted `/Port` means 6669 in either direction. If a supplied port is mistyped or
+outside 1–65535, reject a 102 request and use 6669 for a 101 or 102 reply.

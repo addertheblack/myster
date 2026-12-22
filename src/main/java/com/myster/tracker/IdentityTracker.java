@@ -15,14 +15,13 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
-import com.general.net.NetUtils;
 import com.general.thread.PromiseFuture;
 import com.general.util.Timer;
 import com.general.util.Util;
 import com.myster.cid.ServerCid;
 import com.myster.net.MysterAddress;
 import com.myster.net.datagram.client.PingResponse;
-import com.myster.net.server.ServerUtils;
+import com.myster.net.PeerAddressPolicy;
 
 import static com.myster.tracker.MysterServer.DOWN;
 import static com.myster.tracker.MysterServer.UNTRIED;
@@ -49,19 +48,14 @@ class IdentityTracker implements IdentityProvider {
     private final Consumer<MysterIdentity> deadServerListener;
 
     private final Pinger pinger;
+    private final PeerAddressPolicy policy;
     
     private Timer timer;
-    
-    /**
-     * @param pingListener add a pingLister to get notified when a server has been pinged.
-     *          You can use this to update your GUI! Note: NOT ON THE EVENT THREAD!
-     * @param pinger
-     *            is responsible for "pinging" servers to check if they are up
-     *            or down
-     */
-    public IdentityTracker(Pinger pinger,
-                           Consumer<PingResponse> pingListener,
-                           Consumer<MysterIdentity> deadListener) {
+
+    /** Ping notifications run on the tracker invoker. Policy reads use an in-memory network snapshot. */
+    IdentityTracker(Pinger pinger, Consumer<PingResponse> pingListener,
+                    Consumer<MysterIdentity> deadListener, PeerAddressPolicy policy) {
+        this.policy = policy;
         this.pinger = pinger;
         this.pingListener = pingListener;
         this.deadServerListener = deadListener;
@@ -141,11 +135,7 @@ class IdentityTracker implements IdentityProvider {
     @Override
     public synchronized boolean isUp(MysterAddress address) {
         AddressState addressState = addressStates.get(address);
-        if(addressState == null) {
-            return false;
-        }
-        
-        return addressState.up;
+        return addressState != null && addressState.up;
     }
     
     @Override
@@ -164,51 +154,56 @@ class IdentityTracker implements IdentityProvider {
     
     @Override
     public synchronized Optional<MysterAddress> getBestAddress(MysterIdentity identity) {
-        List<MysterAddress> addresses = identityToAddresses.get(identity);
-        
-        if (addresses == null) {
-            return Optional.empty();
-        }
-        
-        List<MysterAddress> candidates = Util.filter(addresses, a -> {
-            AddressState addressState = addressStates.get(a);
-            if (addressState == null) {
-                return false;
-            }
-            
-            return addressState.up;
-        });
-        
+        var addresses = identityToAddresses.getOrDefault(identity, List.of());
+        var candidates = addresses.stream().filter(this::isUp).toList();
         if (candidates.isEmpty()) {
-            // If the server is down we should only check the public address since that is the
-            // most likely to be reachable if our laptop is not longer on the LAN (or loopback)
-            candidates = Util.filter(addresses, a -> !NetUtils.isLanAddress(a.getInetAddress()));
-            
-            // this is for the edge case where we only have the LAN address for this server
+            // A previously usable family may be unavailable for retries.
+            addresses = addresses.stream().filter(a -> !addressStates.get(a).suspended).toList();
+            candidates = addresses.stream().filter(a -> !PeerAddressPolicy.isPrivate(a.getInetAddress())
+                    && !a.getInetAddress().isLinkLocalAddress()).toList();
             if (candidates.isEmpty()) {
                 candidates = addresses;
             }
         }
-        
-        for (MysterAddress mysterAddress : candidates) {
-            if (mysterAddress.getInetAddress().isLoopbackAddress()) {
-                return Optional.of(mysterAddress);
-            }
-        }
-        
-        for (MysterAddress mysterAddress : candidates) {
-            if (ServerUtils.isLanAddress(mysterAddress.getInetAddress())) {
-                return Optional.of(mysterAddress);
-            }
-        }
-        
-        if(candidates.isEmpty()) {
-            return Optional.empty();
-        }
-        
-        return Optional.of(candidates.get(0));
+        return preferred(candidates);
     }
-    
+
+    private static Optional<MysterAddress> preferred(List<MysterAddress> candidates) {
+        return candidates.stream().filter(a -> a.getInetAddress().isLoopbackAddress()).findFirst()
+                .or(() -> candidates.stream().filter(a -> PeerAddressPolicy.isPrivate(a.getInetAddress())).findFirst())
+                .or(() -> candidates.stream().findFirst());
+    }
+
+    /** A successful keyed stats exchange confirms this association. Pings only change liveness. */
+    synchronized void markVerified(MysterIdentity identity, MysterAddress address, long sequence) {
+        if (identity.equals(addressToIdentity.get(address))) {
+            var state = addressStates.get(address);
+            state.verifiedAt = Math.max(sequence, state.verifiedAt);
+        }
+    }
+
+    synchronized void invalidateVerification(MysterIdentity identity, MysterAddress address, long sequence) {
+        if (identity.equals(addressToIdentity.get(address))) {
+            var state = addressStates.get(address);
+            if (state.verifiedAt < sequence) {
+                state.verifiedAt = 0;
+            }
+        }
+    }
+
+    synchronized boolean isVerified(MysterIdentity identity, MysterAddress address) {
+        return identity.equals(addressToIdentity.get(address)) && addressStates.get(address).verifiedAt > 0;
+    }
+
+    /** Selects a live referral, preferring the observed requester family. Local retries can use getBestAddress. */
+    synchronized Optional<MysterAddress> selectDiscoveryAddress(MysterIdentity identity, MysterAddress requester) {
+        var source = requester.getInetAddress();
+        var eligible = identityToAddresses.getOrDefault(identity, List.of()).stream()
+                .filter(a -> isUp(a) && isVerified(identity, a) && policy.canShare(a, source))
+                .toList();
+        return preferred(eligible.stream().filter(a -> source.getClass() == a.getInetAddress().getClass()).toList())
+                .or(() -> preferred(eligible));
+    }
 
     @Override
     public synchronized MysterAddress[] getAddresses(MysterIdentity identity) {
@@ -278,7 +273,7 @@ class IdentityTracker implements IdentityProvider {
 
         state.timeOfLastPing = 0;
         state.up = false;
-        INVOKER.invoke(() -> pingListener.accept(new PingResponse(a, DOWN)));
+        INVOKER.invoke(() -> pingListener.accept(new PingResponse(a, -1)));
         
 
         log.fine("getPublicKeyTrying suggested ping for " + a);
@@ -290,6 +285,10 @@ class IdentityTracker implements IdentityProvider {
      */
     @Override
     public synchronized void addIdentity(MysterIdentity key, MysterAddress address) {
+        if (!policy.supports(address)) {
+            return;
+        }
+
         if (timer == null) {
             resetTimer();
         }
@@ -379,6 +378,24 @@ class IdentityTracker implements IdentityProvider {
         }
     }
     
+    /** Keep known associations for recovery when a local interface goes away. */
+    synchronized void networkChanged() {
+        addressStates.forEach((address, state) -> {
+            boolean suspended = !policy.supports(address);
+            if (state.suspended == suspended) {
+                return;
+            }
+
+            state.suspended = suspended;
+
+            if (suspended) {
+                receivedDownNotification(address);
+            } else {
+                receivedUpNotification(address);
+            }
+        });
+    }
+
     private synchronized void update() {
         if (!INVOKER.isInvokerThread()) {
             throw new IllegalStateException("Should be called on the invoker thread");
@@ -395,21 +412,24 @@ class IdentityTracker implements IdentityProvider {
     }
 
     private void refreshElementIfNeeded(MysterAddress address, AddressState addressState) {
-        if (REFRESH_MS > System.currentTimeMillis() - addressState.timeOfLastPing) {
+        if (addressState.suspended || REFRESH_MS > System.currentTimeMillis() - addressState.timeOfLastPing) {
             return;
         }
         
         addressState.pingProcess.ifPresent(PromiseFuture::cancel);
 
-        addressState.pingProcess = Optional.of(pinger.ping(address).clearInvoker()
-                .setInvoker(INVOKER).addStandardExceptionHandler().addResultListener(e -> {
-                    Consumer<PingResponse> l;
-                    synchronized (IdentityTracker.this) {
-                        updateState(addressState, e);
-                        l = pingListener;
-                    }
-                    l.accept(e);
-                }));
+        var ping = pinger.ping(address).clearInvoker().setInvoker(INVOKER);
+        addressState.pingProcess = Optional.of(ping);
+        ping.addStandardExceptionHandler().addResultListener(e -> {
+            synchronized (IdentityTracker.this) {
+                if (addressState.suspended || addressState.pingProcess.orElse(null) != ping
+                        || addressStates.get(address) != addressState) {
+                    return;
+                }
+                updateState(addressState, e);
+            }
+            pingListener.accept(e);
+        });
 
         addressState.timeOfLastPing = System.currentTimeMillis();
     }
@@ -441,29 +461,11 @@ class IdentityTracker implements IdentityProvider {
             return; // that's weird but possible
         }
         
-        enum AddressType {
-            PUBLIC, LAN, OTHER
-        }
-        
-        Map<AddressType, List<MysterAddress>> foo = addresses.stream().collect(Collectors.groupingBy((MysterAddress i) -> {
-            if (i.getInetAddress().isLoopbackAddress() ) {
-                return AddressType.OTHER;
-            } else if (NetUtils.isLanAddress(i.getInetAddress())) {
-                return AddressType.LAN;
-            } else {
-                return AddressType.PUBLIC;
-            }
-        }));
-        
-        List<MysterAddress> lanAddresses = foo.get(AddressType.LAN);
-        if (lanAddresses != null) {
-            deleteDownAddresses(key, lanAddresses);
-        }
-        
-        List<MysterAddress> publicAddresses = foo.get(AddressType.PUBLIC);
-        if (publicAddresses != null) {
-            deleteDownAddresses(key, publicAddresses);
-        }
+        record Group(boolean ipv6, boolean local) {}
+        addresses.stream().filter(a -> !a.getInetAddress().isLoopbackAddress())
+                .collect(Collectors.groupingBy(a -> new Group(a.getInetAddress() instanceof java.net.Inet6Address,
+                        PeerAddressPolicy.isPrivate(a.getInetAddress()) || a.getInetAddress().isLinkLocalAddress())))
+                .values().forEach(group -> deleteDownAddresses(key, group));
     }
 
     private void deleteDownAddresses(MysterIdentity key, List<MysterAddress> lanAddresses) {
@@ -503,6 +505,8 @@ class IdentityTracker implements IdentityProvider {
         public long timeOfLastPing = 0;
         public int lastPingDurationMs = UNTRIED;
         public boolean up = false;
+        private boolean suspended;
+        private long verifiedAt; // Pool refresh sequence, zero until verified.
         public Optional<PromiseFuture<PingResponse>> pingProcess = Optional.empty();
     }
     

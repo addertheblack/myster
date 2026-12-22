@@ -1,0 +1,194 @@
+package com.myster.net;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+import com.myster.access.AccessEnforcementUtils;
+import com.myster.access.AccessListReader;
+import com.myster.application.MysterGlobals;
+import com.myster.cid.ServerCid;
+import com.myster.filemanager.FileTypeListManager;
+import com.myster.identity.Identity;
+import com.myster.mml.MessagePak;
+import com.myster.net.datagram.BadPacketException;
+import com.myster.net.stream.server.NotInitializedException;
+import com.myster.pref.MysterPreferences;
+import com.myster.type.MysterType;
+
+/**
+ * Builds complete stats cards for TCP and UDP 101 replies and both directions of UDP 102.
+ * Decoding returns the validated address fields. Other metadata remains in the MessagePak.
+ */
+public record ServerStatsCard(int port, MysterAddress destination, List<MysterAddress> publicAddresses) {
+    public static final String NUMBER_OF_FILES = "/NumberOfFiles/";
+    public static final String MYSTER_VERSION = "/MysterVersion";
+    public static final String SPEED = "/Speed";
+    public static final String SERVER_NAME = "/ServerName";
+    public static final String SERVER_DESCRIPTION = "/ServerDescription";
+    public static final String IDENTITY = "/Identity";
+    public static final String UPTIME = "/Uptime";
+    public static final String PORT = "/Port";
+    public static final String DESTINATION = "/Destination";
+    public static final String PUBLIC_ADDRESSES = "/publicAddresses";
+    public static final int MAX_ADDRESSES = 8;
+    private static final int MAX_LENGTH = 64;
+
+    public ServerStatsCard {
+        publicAddresses = List.copyOf(publicAddresses);
+    }
+
+    /** Settings for one send, shared by full and startup replies if a file list is unavailable. */
+    public record LocalServer(String name, String description, int port, Identity identity,
+                              AccessListReader access, PublicAddressObservations observations) {}
+
+    /** All responders send a minimal card while visible file lists are initializing. */
+    public static MessagePak reply(LocalServer server, MysterAddress target, FileTypeListManager files,
+                                   Optional<ServerCid> caller) throws IOException {
+        try {
+            return getServerStatsMessagePack(server, target, files, caller);
+        } catch (NotInitializedException startup) {
+            return getMinimalServerStatsMessagePack(server, target);
+        }
+    }
+
+    /**
+     * Builds a full card for a request or reply, including the actual destination.
+     * @throws NotInitializedException if a visible file list is still initializing
+     * @throws IOException if the local or destination port is invalid
+     */
+    public static MessagePak getServerStatsMessagePack(LocalServer server, MysterAddress target,
+                                                        FileTypeListManager files, Optional<ServerCid> recipient)
+            throws IOException {
+        MessagePak stats = MessagePak.newEmpty();
+        String speed = MysterPreferences.getInstance().query(MysterGlobals.SPEEDPATH);
+
+        if (!speed.isEmpty()) {
+            stats.putString(SPEED, speed);
+        }
+
+        stats.putString(MYSTER_VERSION, "1.0");
+        getNumberOfFilesMessagePack(stats, files, recipient, server.access());
+
+        if (server.name() != null && !server.name().isEmpty()) {
+            stats.putString(SERVER_NAME, server.name());
+        }
+
+        stats.putString(SERVER_DESCRIPTION, ServerDescriptionUtils.truncate(server.description()));
+        server.identity().getMainIdentity().ifPresent(pair ->
+                stats.putByteArray(IDENTITY, pair.getPublic().getEncoded()));
+        stats.putLong(UPTIME, System.currentTimeMillis() - MysterGlobals.getLaunchedTime());
+        stats.putInt(PORT, server.port());
+
+        return encode(stats, target, server.observations());
+    }
+
+    /** Startup replies retain addressing, description and any available name and identity. */
+    public static MessagePak getMinimalServerStatsMessagePack(LocalServer server, MysterAddress target)
+            throws IOException {
+        MessagePak stats = MessagePak.newEmpty();
+
+        stats.putInt(PORT, server.port());
+        stats.putString(SERVER_DESCRIPTION, ServerDescriptionUtils.truncate(server.description()));
+
+        if (server.name() != null && !server.name().isBlank()) {
+            stats.putString(SERVER_NAME, server.name());
+        }
+
+        if (server.identity() != null) {
+            server.identity().getMainIdentity().ifPresent(pair ->
+                    stats.putByteArray(IDENTITY, pair.getPublic().getEncoded()));
+        }
+
+        return encode(stats, target, server.observations());
+    }
+
+    /** Check visibility before inspecting a type, including its initialization state. */
+    private static void getNumberOfFilesMessagePack(MessagePak stats,
+                                                    FileTypeListManager files,
+                                                    Optional<ServerCid> recipient,
+                                                    AccessListReader access) {
+        for (MysterType type : files.getFileTypeListing()) {
+            if (!AccessEnforcementUtils.isAllowed(type, recipient, access)) {
+                continue;
+            }
+
+            if (!files.hasInitialized(type)) {
+                throw new NotInitializedException("File list not initialized", type);
+            }
+
+            stats.putInt(NUMBER_OF_FILES + type, files.getNumberOfFiles(type));
+        }
+    }
+
+    private static MessagePak encode(MessagePak stats, MysterAddress target, PublicAddressObservations observations)
+            throws IOException {
+        int port = advertisedPort(stats).orElseThrow(() -> new IOException("Invalid local service port"));
+
+        if (!MysterAddressStringParser.isPortValid(target.getPort())) {
+            throw new IOException("Invalid stats destination port");
+        }
+
+        stats.putString(DESTINATION, target.toString());
+        stats.putStringArray(PUBLIC_ADDRESSES, observations.addresses(port).stream()
+                .map(MysterAddress::toString).toArray(String[]::new));
+
+        return stats;
+    }
+
+    /** An omitted /Port advertises the default. Only an explicitly invalid port returns empty. */
+    public static Optional<Integer> advertisedPort(MessagePak stats) {
+        if (!stats.isAValue(PORT) && !stats.isADirectory(PORT)) {
+            return Optional.of(MysterAddress.DEFAULT_PORT);
+        }
+        return stats.getInt(PORT).filter(MysterAddressStringParser::isPortValid);
+    }
+
+    /** An omitted port means 6669. Only replies tolerate an explicitly invalid port. */
+    public static ServerStatsCard decode(MessagePak stats, boolean request) throws BadPacketException {
+        var advertised = advertisedPort(stats);
+
+        if (request && advertised.isEmpty()) {
+            throw new BadPacketException("Invalid business card port, expected an integer in the range 1..65535");
+        }
+
+        int port = advertised.orElse(MysterAddress.DEFAULT_PORT);
+
+        try {
+            if (!Double.isFinite(Double.parseDouble(stats.getString(SPEED).orElse("1")))) {
+                throw new BadPacketException("Nonfinite server speed");
+            }
+        } catch (NumberFormatException ex) {
+            throw new BadPacketException("Invalid server speed", ex);
+        }
+
+        var target = numeric(stats.getString(DESTINATION).orElse(null));
+        var entries = stats.getStringArray(PUBLIC_ADDRESSES)
+                .orElseThrow(() -> new BadPacketException("Missing or invalid public addresses"));
+
+        if (entries.length > MAX_ADDRESSES) {
+            throw new BadPacketException("Too many public addresses");
+        }
+
+        List<MysterAddress> hints = new ArrayList<>();
+        for (String entry : entries) {
+            var address = numeric(entry);
+            if (address.getPort() == port && PeerAddressPolicy.isPublic(address) && !hints.contains(address)) {
+                hints.add(address);
+            }
+        }
+
+        return new ServerStatsCard(port, target, hints);
+    }
+
+    private static MysterAddress numeric(String text) throws BadPacketException {
+        if (text == null || text.length() > MAX_LENGTH) {
+            throw new BadPacketException("Missing or oversized stats address");
+        }
+
+        // TODO: Fix to support hostnames in addition to numeric addresses
+        return MysterAddressStringParser.parseNumeric(text)
+                .orElseThrow(() -> new BadPacketException("Invalid numeric stats address"));
+    }
+}

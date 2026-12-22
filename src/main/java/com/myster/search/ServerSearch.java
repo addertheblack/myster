@@ -16,6 +16,7 @@ import com.general.thread.PromiseFuture;
 import com.general.thread.PromiseFutures;
 import com.general.util.Util;
 import com.myster.net.MysterAddress;
+import com.myster.net.PeerAddressPolicy;
 import com.myster.net.client.MysterProtocol;
 import com.myster.tracker.MysterIdentity;
 import com.myster.tracker.MysterServer;
@@ -42,8 +43,14 @@ public final class ServerSearch {
     private final MysterProtocol protocol;
     private final Tracker tracker;
     private final KnownServerSource source;
+    private final PeerAddressPolicy policy;
 
     public ServerSearch(MysterProtocol protocol, Tracker tracker, KnownServerSource source) {
+        this(protocol, tracker, source, PeerAddressPolicy.system());
+    }
+
+    ServerSearch(MysterProtocol protocol, Tracker tracker, KnownServerSource source, PeerAddressPolicy policy) {
+        this.policy = policy;
         this.protocol = Objects.requireNonNull(protocol);
         this.tracker = Objects.requireNonNull(tracker);
         this.source = Objects.requireNonNull(source);
@@ -99,7 +106,7 @@ public final class ServerSearch {
         private final String term;
         private final Consumer<List<ServerSearchResult>> results;
         private final Sayable progress;
-        private final IPQueue queue = new IPQueue();
+        private final IPQueue queue = new IPQueue(policy);
         private final Set<MysterIdentity> emitted = new HashSet<>();
         private final List<ServerSearchResult> pending = new ArrayList<>();
         private AsyncTaskTracker<Void> taskTracker;

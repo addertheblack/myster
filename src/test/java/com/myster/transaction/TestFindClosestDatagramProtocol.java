@@ -26,8 +26,7 @@ import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.client.FindClosestDatagramClient;
 import com.myster.net.server.datagram.FindClosestDatagramServer;
 import com.myster.threedns.ThreeDnsAddressCandidateSet;
-import com.myster.tracker.IdentityNeighborSet;
-import com.myster.tracker.MysterServer;
+import com.myster.threedns.ThreeDnsAddressCandidate;
 import com.myster.tracker.MysterServerPool;
 import com.myster.tracker.PublicKeyIdentity;
 
@@ -51,10 +50,7 @@ class TestFindClosestDatagramProtocol {
         PublicKeyIdentity left = new PublicKeyIdentity(leftKey.getPublic());
         MysterAddress exactAddress = MysterAddress.createMysterAddress("127.0.0.1:7000");
         MysterAddress leftAddress = MysterAddress.createMysterAddress("127.0.0.2:7001");
-        MysterServerPool pool = poolWith(new IdentityNeighborSet(Optional.of(exact),
-                                                                 List.of(left),
-                                                                 List.of()),
-                                                exact, exactAddress,
+        MysterServerPool pool = poolWith(exact, exactAddress,
                                                 left, leftAddress);
         ServerCid exactCid = ServerCid.fromPublicKey(exactKey.getPublic());
         FindClosestDatagramClient client = new FindClosestDatagramClient(exactCid, 2);
@@ -80,8 +76,7 @@ class TestFindClosestDatagramProtocol {
         var left = new PublicKeyIdentity(leftKey.getPublic());
         var ipv6 = new MysterAddress(InetAddress.ofLiteral("2001:db8::1"), 7000);
         var ipv4 = new MysterAddress(InetAddress.ofLiteral("192.0.2.1"));
-        var pool = poolWith(new IdentityNeighborSet(Optional.of(exact), List.of(left), List.of()),
-                            exact, ipv6, left, ipv4);
+        var pool = poolWith(exact, ipv6, left, ipv4);
         var client = new FindClosestDatagramClient(ServerCid.fromPublicKey(exactKey.getPublic()), 2);
         var replies = new ArrayList<Transaction>();
 
@@ -116,11 +111,11 @@ class TestFindClosestDatagramProtocol {
     void serverDefaultsAndClampsPerSideLimit() throws Exception {
         AtomicInteger observedLimit = new AtomicInteger();
         MysterServerPool pool = mock(MysterServerPool.class);
-        when(pool.findClosestByCid(org.mockito.ArgumentMatchers.any(),
-                                   org.mockito.ArgumentMatchers.anyInt()))
+        when(pool.findClosestForDiscovery(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(invocation -> {
                     observedLimit.set(invocation.getArgument(1));
-                    return IdentityNeighborSet.empty();
+                    return ThreeDnsAddressCandidateSet.empty();
                 });
         FindClosestDatagramServer server = new FindClosestDatagramServer(pool);
 
@@ -132,15 +127,11 @@ class TestFindClosestDatagramProtocol {
     }
 
     @Test
-    void serverOmitsCandidateThatIsNoLongerUpWhenEncoding() throws Exception {
-        PublicKeyIdentity right = new PublicKeyIdentity(rightKey.getPublic());
+    void emptySelectionProducesEmptyGroups() throws Exception {
         MysterServerPool pool = mock(MysterServerPool.class);
-        when(pool.findClosestByCid(org.mockito.ArgumentMatchers.any(),
-                                   org.mockito.ArgumentMatchers.anyInt()))
-                .thenReturn(new IdentityNeighborSet(Optional.empty(), List.of(), List.of(right)));
-        MysterServer downServer = mock(MysterServer.class);
-        when(downServer.isUp()).thenReturn(false);
-        when(pool.getCachedMysterServer(right)).thenReturn(Optional.of(downServer));
+        when(pool.findClosestForDiscovery(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(ThreeDnsAddressCandidateSet.empty());
         FindClosestDatagramClient client = new FindClosestDatagramClient(cid(4), 2);
         List<Transaction> replies = new ArrayList<>();
 
@@ -175,14 +166,12 @@ class TestFindClosestDatagramProtocol {
         PublicKey hugeKey = mock(PublicKey.class);
         when(hugeKey.getEncoded()).thenReturn(new byte[3_000]);
         PublicKeyIdentity identity = new PublicKeyIdentity(hugeKey);
-        List<PublicKeyIdentity> four = List.of(identity, identity, identity, identity);
+        var candidate = new ThreeDnsAddressCandidate(identity, MysterAddress.createMysterAddress("127.0.0.1:7000"));
+        var four = List.of(candidate, candidate, candidate, candidate);
         MysterServerPool pool = mock(MysterServerPool.class);
-        when(pool.findClosestByCid(org.mockito.ArgumentMatchers.any(),
-                                   org.mockito.ArgumentMatchers.anyInt()))
-                .thenReturn(new IdentityNeighborSet(Optional.empty(), four, four));
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1:7000");
-        MysterServer server = upServer(identity, address);
-        when(pool.getCachedMysterServer(identity)).thenReturn(Optional.of(server));
+        when(pool.findClosestForDiscovery(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new ThreeDnsAddressCandidateSet(Optional.empty(), four, four));
         FindClosestDatagramClient client = new FindClosestDatagramClient(cid(5), 4);
 
         assertThrows(BadPacketException.class,
@@ -206,33 +195,24 @@ class TestFindClosestDatagramProtocol {
                      () -> client.getObjectFromTransaction(reply(response.toBytes())));
 
         response.putInt("/left/0/port", 6669);
-        response.putString("/left/0/ip", "example.com");
-        assertThrows(java.io.IOException.class,
-                     () -> client.getObjectFromTransaction(reply(response.toBytes())));
+        for (String ip : List.of("example.com", "dead.beef", "127.1", "[2001:db8::1]", "8.8.8.8:7000")) {
+            response.putString("/left/0/ip", ip);
+            assertThrows(java.io.IOException.class,
+                         () -> client.getObjectFromTransaction(reply(response.toBytes())), ip);
+        }
     }
 
-    private static MysterServerPool poolWith(IdentityNeighborSet neighbors,
-                                             PublicKeyIdentity exact,
+    private static MysterServerPool poolWith(PublicKeyIdentity exact,
                                              MysterAddress exactAddress,
                                              PublicKeyIdentity left,
                                              MysterAddress leftAddress) {
         MysterServerPool pool = mock(MysterServerPool.class);
-        when(pool.findClosestByCid(org.mockito.ArgumentMatchers.any(),
-                                   org.mockito.ArgumentMatchers.anyInt())).thenReturn(neighbors);
-        MysterServer exactServer = upServer(exact, exactAddress);
-        MysterServer leftServer = upServer(left, leftAddress);
-        when(pool.getCachedMysterServer(exact)).thenReturn(Optional.of(exactServer));
-        when(pool.getCachedMysterServer(left)).thenReturn(Optional.of(leftServer));
+        when(pool.findClosestForDiscovery(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new ThreeDnsAddressCandidateSet(
+                        Optional.of(new ThreeDnsAddressCandidate(exact, exactAddress)),
+                        List.of(new ThreeDnsAddressCandidate(left, leftAddress)), List.of()));
         return pool;
-    }
-
-    private static MysterServer upServer(PublicKeyIdentity identity, MysterAddress address) {
-        MysterServer server = mock(MysterServer.class);
-        when(server.getIdentity()).thenReturn(identity);
-        when(server.isUp()).thenReturn(true);
-        when(server.getUpAddresses()).thenReturn(new MysterAddress[] { address });
-        when(server.getBestAddress()).thenReturn(Optional.of(address));
-        return server;
     }
 
     private static byte[] request(ServerCid target, Optional<Integer> limit) throws Exception {

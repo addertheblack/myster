@@ -5,18 +5,31 @@ import java.util.LinkedList;
 import java.util.Set;
 
 import com.myster.net.MysterAddress;
+import com.myster.net.PeerAddressPolicy;
 
 public class IPQueue {
     private final Set<MysterAddress> set = new HashSet<>();
     private final LinkedList<MysterAddress> list = new LinkedList<>();
     private int itemsProcessed = 0;
+    private final PeerAddressPolicy policy;
 
-    /** Queue each peer at most once per crawl. Wildcard addresses cannot identify a peer. */
-    public synchronized void addIP(MysterAddress m) {
-        if (m.getInetAddress().isAnyLocalAddress() || !set.add(m)) {
-            return;
+    public IPQueue() {
+        this(PeerAddressPolicy.system());
+    }
+
+    IPQueue(PeerAddressPolicy policy) {
+        this.policy = policy;
+    }
+
+    /** Returns true only for the first admission of a supported address during this crawl. */
+    public synchronized boolean addIP(MysterAddress m) {
+        if (!policy.supports(m) || !set.add(m)) {
+            return false;
         }
+
         list.add(m);
+
+        return true;
     }
 
     /**

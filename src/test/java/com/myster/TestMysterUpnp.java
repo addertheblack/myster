@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -20,7 +21,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
+import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
 import com.simtechdata.waifupnp.UPnP;
 
 class TestMysterUpnp {
@@ -127,6 +131,30 @@ class TestMysterUpnp {
         upnp.verify(() -> UPnP.closePortUDP(7000));
         upnp.verify(() -> UPnP.openPortTCP(PORT));
         upnp.verify(() -> UPnP.openPortUDP(PORT));
+    }
+
+    @Test
+    void mappingNeedsBothProtocolsAndIsWithdrawnWhenOneDisappears() throws Exception {
+        var observations = Mockito.mock(PublicAddressObservations.class);
+        var address = MysterAddress.createMysterAddress("8.8.8.8:8000");
+        Mockito.when(observations.generation()).thenReturn(42L);
+        upnp.when(UPnP::getExternalIP).thenReturn(address.getIP());
+        upnp.when(() -> UPnP.openPortTCP(PORT)).thenReturn(true);
+        upnp.when(() -> UPnP.openPortUDP(PORT)).thenReturn(false, true);
+
+        Myster.updateUpnpPortMappings(0, PORT, observations);
+        Mockito.verify(observations, never()).mapped(42L, address);
+        Myster.updateUpnpPortMappings(0, PORT, observations);
+        Mockito.verify(observations).mapped(42L, address);
+
+        Mockito.when(observations.mapping()).thenReturn(Optional.of(address));
+        upnp.clearInvocations();
+        Myster.checkUpnpMapping(observations);
+        Mockito.verify(observations, Mockito.times(2)).mapped(42L, address);
+        upnp.when(() -> UPnP.isMappedUDP(PORT)).thenReturn(false);
+        Myster.checkUpnpMapping(observations);
+        Mockito.verify(observations).mappingLost(42L);
+        verifyNoMappingChanges();
     }
 
     @ParameterizedTest

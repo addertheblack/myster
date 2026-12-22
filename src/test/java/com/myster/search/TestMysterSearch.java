@@ -33,7 +33,7 @@ class TestMysterSearch {
 
     private MysterSearch search() {
         return new MysterSearch(protocol, null, mock(MysterFrameContext.class), tracker,
-                listener, progress, type, "test");
+                listener, progress, type, "test", new com.myster.net.PeerAddressPolicy(true, true));
     }
 
     @Test

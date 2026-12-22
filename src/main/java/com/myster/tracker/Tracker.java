@@ -192,18 +192,12 @@ public class Tracker {
         pool.receivedDownNotification(ip);
     }
     
-    /**
-     * Returns a list of Myster servers ordered by rank. Returns only server
-     * currently thought to be available (up). If there are not enough UP
-     * Servers or whatever, the rest of the array is filled with null!
-     * 
-     * @param type
-     *            to return servers for
-     * @param x
-     *            number of servers to try and return
-     * @return an array of MysterServer objects ordered by rank and possibly
-     *         containing nulls.
-     */
+    /** Select a live, verified address for a remote discovery reply. */
+    public Optional<MysterAddress> selectDiscoveryAddress(MysterIdentity identity, MysterAddress requester) {
+        return pool.selectDiscoveryAddress(identity, requester);
+    }
+
+    /** Returns up to x live servers for a ranked type, or null for a missing list. */
     public synchronized MysterServer[] getTop(MysterType type, int x) {
         ServerList iplist;
         iplist = getListFromType(type);

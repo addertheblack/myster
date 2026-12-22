@@ -1,7 +1,6 @@
 package com.myster.net.datagram.client;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +10,6 @@ import java.util.Optional;
 import com.myster.cid.ServerCid;
 import com.myster.identity.Util;
 import com.myster.mml.MessagePak;
-import com.myster.net.MysterAddress;
 import com.myster.net.MysterAddressStringParser;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.threedns.ThreeDnsAddressCandidate;
@@ -122,19 +120,13 @@ public class FindClosestDatagramClient implements StandardDatagramClientImpl<Thr
                 .orElseThrow(() -> new IOException("Missing candidate public key at " + path));
         PublicKey publicKey = Util.publicKeyFromBytes(encodedKey)
                 .orElseThrow(() -> new IOException("Invalid candidate public key at " + path));
+        // TODO: danger, ip might be a hostname
         String ip = response.getString(path + "/ip")
                 .orElseThrow(() -> new IOException("Missing candidate IP at " + path));
-        if ((!ip.contains(".") && !ip.contains(":")) || !ip.matches("[0-9a-fA-F:.]+")) {
-            throw new IOException("Candidate address is not a literal IP at " + path);
-        }
         int port = response.getInt(path + "/port")
                 .orElseThrow(() -> new IOException("Missing candidate port at " + path));
-        if (!MysterAddressStringParser.isPortValid(port)) {
-            throw new IOException("Invalid candidate port at " + path + ": " + port);
-        }
-
-        InetAddress inetAddress = InetAddress.getByName(ip);
-        return new ThreeDnsAddressCandidate(new PublicKeyIdentity(publicKey),
-                                            new MysterAddress(inetAddress, port));
+        var address = MysterAddressStringParser.parseIp(ip, port)
+                .orElseThrow(() -> new IOException("Invalid numeric 3DNS address at " + path));
+        return new ThreeDnsAddressCandidate(new PublicKeyIdentity(publicKey), address);
     }
 }

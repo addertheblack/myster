@@ -21,7 +21,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.myster.net.PeerAddressPolicy;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.general.thread.AsyncContext;
@@ -53,28 +55,23 @@ class TestThreeDnsLookup {
         AtomicInteger seedCalls = new AtomicInteger();
         List<ThreeDnsAddressCandidate> queried = new ArrayList<>();
         ManualDeadline deadline = new ManualDeadline();
-        ThreeDnsLookup lookup = new ThreeDnsLookup(
-                (requestedTarget, perSideLimit) -> {
-                    seedCalls.incrementAndGet();
-                    assertEquals(target, requestedTarget);
-                    assertEquals(2, perSideLimit);
-                    return set(seed);
-                },
-                (candidate, requestedTarget, _) -> {
-                    queried.add(candidate);
-                    if (candidate.equals(seed)) {
-                        return completed(candidate, new ThreeDnsAddressCandidateSet(
-                                Optional.empty(), List.of(), List.of(closer)));
-                    }
-                    if (candidate.equals(closer)) {
-                        return completed(candidate, new ThreeDnsAddressCandidateSet(
-                                Optional.of(targetCandidate), List.of(), List.of()));
-                    }
-                    return completed(candidate, ThreeDnsAddressCandidateSet.empty());
-                },
-                limits(32, 2),
-                deadline,
-                TEST_INVOKER);
+        ThreeDnsLookup lookup = new ThreeDnsLookup((requestedTarget, perSideLimit) -> {
+                            seedCalls.incrementAndGet();
+                            Assertions.assertEquals(target, requestedTarget);
+                            Assertions.assertEquals(2, perSideLimit);
+                            return set(seed);
+                        }, (candidate, requestedTarget, _) -> {
+                            queried.add(candidate);
+                            if (candidate.equals(seed)) {
+                                return completed(candidate, new ThreeDnsAddressCandidateSet(
+                                        Optional.empty(), List.of(), List.of(closer)));
+                            }
+                            if (candidate.equals(closer)) {
+                                return completed(candidate, new ThreeDnsAddressCandidateSet(
+                                        Optional.of(targetCandidate), List.of(), List.of()));
+                            }
+                            return completed(candidate, ThreeDnsAddressCandidateSet.empty());
+                        }, limits(32, 2), deadline, TEST_INVOKER, PeerAddressPolicy.system());
 
         ThreeDnsLookupResult result = lookup.resolve(target).get();
         TEST_INVOKER.waitForThread();
@@ -363,11 +360,27 @@ class TestThreeDnsLookup {
                      () -> new ThreeDnsLookup.Limits(2, 64, 32, 2, 2, Duration.ZERO));
     }
 
+    @Test
+    void unsupportedExactInPeerReplyDoesNotConsumeAttemptOrHideUsableNeighbor() throws Exception {
+        var target = candidate(1, 1, 7001);
+        var blocked = new ThreeDnsAddressCandidate(target.identity(), MysterAddress.createMysterAddress("2606::1"));
+        var seed = candidate(2, 2, 7002);
+        var queried = new ArrayList<ThreeDnsAddressCandidate>();
+        var lookup = new ThreeDnsLookup((_, _) -> set(seed), (peer, _, _) -> {
+            queried.add(peer);
+            return completed(peer, new ThreeDnsAddressCandidateSet(
+                    Optional.of(blocked), List.of(target), List.of()));
+        }, limits(2, 1), new ManualDeadline(), TEST_INVOKER, new PeerAddressPolicy(true, false));
+        var result = lookup.resolve(target.cid()).get(3, TimeUnit.SECONDS);
+        assertEquals(Optional.of(target.address()), result.exactAddress());
+        assertEquals(List.of(seed, target), queried);
+    }
+
     private static ThreeDnsLookup lookup(ThreeDnsAddressCandidateSet seeds,
                                          ThreeDnsLookup.PeerQuery query,
                                          ThreeDnsLookup.Limits limits,
                                          ManualDeadline deadline) {
-        return new ThreeDnsLookup((_, _) -> seeds, query, limits, deadline, TEST_INVOKER);
+        return new ThreeDnsLookup((_, _) -> seeds, query, limits, deadline, TEST_INVOKER, PeerAddressPolicy.system());
     }
 
     private static ThreeDnsLookup.Limits limits(int maxQueries, int maxInFlight) {

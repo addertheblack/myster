@@ -1,7 +1,6 @@
 package com.myster.net.server.datagram;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -11,23 +10,18 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
-import com.myster.access.AccessListReader;
 import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
-import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
-import com.myster.net.MysterAddressStringParser;
+import com.myster.net.PublicAddressObservations.Direction;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.stream.client.MysterDataInputStream;
-import com.myster.net.stream.client.MysterDataOutputStream;
-import com.myster.net.stream.server.NotInitializedException;
-import com.myster.net.stream.server.ServerStats;
 import com.myster.tracker.MysterServerPool;
 import com.myster.tracker.PublicKeyIdentity;
 import com.myster.transaction.Transaction;
-import com.myster.transaction.TransactionProtocol;
 import com.myster.transaction.TransactionSender;
 
 /**
@@ -49,31 +43,15 @@ import com.myster.transaction.TransactionSender;
  * <p>This is particularly useful for NAT traversal scenarios where the client's
  * actual server port may differ from their source port in the UDP packet.
  */
-public class BidirectionalServerStatsDatagramServer implements TransactionProtocol {
+public class BidirectionalServerStatsDatagramServer extends ServerStatsDatagramServer {
     private static final Logger log = Logger.getLogger(BidirectionalServerStatsDatagramServer.class.getName());
 
-    private final Supplier<String> getServerName;
-    private final Supplier<String> getServerDescription;
-    private final Supplier<Integer> getPort;
-    private final Identity identity;
-    private final FileTypeListManager fileManager;
     private final MysterServerPool pool;
-    private final AccessListReader accessListReader;
 
-    public BidirectionalServerStatsDatagramServer(Supplier<String> getServerName,
-                                                   Supplier<String> getServerDescription,
-                                                   Supplier<Integer> getPort,
-                                                   Identity identity,
-                                                   FileTypeListManager fileManager,
-                                                   MysterServerPool pool,
-                                                   AccessListReader accessListReader) {
-        this.getServerName = getServerName;
-        this.getServerDescription = getServerDescription;
-        this.getPort = getPort;
-        this.identity = identity;
-        this.fileManager = fileManager;
+    public BidirectionalServerStatsDatagramServer(Supplier<ServerStatsCard.LocalServer> localServer,
+                                                  FileTypeListManager files, MysterServerPool pool) {
+        super(localServer, files);
         this.pool = pool;
-        this.accessListReader = accessListReader == null ? (type -> Optional.empty()) : accessListReader;
     }
 
     @Override
@@ -86,13 +64,14 @@ public class BidirectionalServerStatsDatagramServer implements TransactionProtoc
                                     Transaction transaction,
                                     Object transactionObject)
             throws BadPacketException {
+        var server = localServer.get();
+        var observations = server.observations();
+        long generation = observations.generation();
         MessagePak clientStats = readClientStats(transaction);
-        int advertisedPort = clientStats.getInt(ServerStats.PORT)
-                .filter(MysterAddressStringParser::isPortValid)
-                .orElseThrow(() -> new BadPacketException(
-                        "Business card requires a port in the range 1..65535"));
-        MysterAddress correctedAddress = new MysterAddress(
-                transaction.getAddress().getInetAddress(), advertisedPort);
+        var card = ServerStatsCard.decode(clientStats, true);
+        var source = transaction.getAddress().getInetAddress();
+        var correctedAddress = new MysterAddress(source, card.port());
+
         Optional<PublicKeyIdentity> advertisedIdentity = extractIdentity(clientStats);
 
         if (transaction.callerCid().isPresent() && advertisedIdentity.isPresent()) {
@@ -104,40 +83,24 @@ public class BidirectionalServerStatsDatagramServer implements TransactionProtoc
             }
         }
 
+        transaction.callerCid().ifPresent(cid ->
+                observations.record(generation, card.destination(), Direction.REQUEST, cid, source));
         if (advertisedIdentity.isPresent()) {
-            pool.suggestAddress(correctedAddress, advertisedIdentity.get());
+            var identity = advertisedIdentity.get();
+            pool.suggestAddress(correctedAddress, identity);
+            if (transaction.callerCid().isPresent()) {
+                for (var hint : card.publicAddresses()) {
+                    if (!hint.equals(correctedAddress)) {
+                        pool.suggestAddress(hint, identity);
+                    }
+                }
+            }
         } else {
             pool.suggestAddress(correctedAddress);
         }
         log.fine("Received bidirectional server stats from " + correctedAddress);
 
-        MessagePak responseStats;
-        try {
-            responseStats = ServerStats.getServerStatsMessagePack(
-                    getServerName.get(),
-                    getServerDescription.get(),
-                    getPort.get(),
-                    identity,
-                    fileManager,
-                    transaction.callerCid(),
-                    accessListReader);
-        } catch (NotInitializedException exception) {
-            responseStats = ServerStats.getMinimalServerStatsMessagePack(
-                    getServerName.get(), getServerDescription.get(), getPort.get(), identity);
-        }
-
-        try {
-            ByteArrayOutputStream byteOutputStream = new ByteArrayOutputStream();
-            try (var out = new MysterDataOutputStream(byteOutputStream)) {
-                out.writeMessagePack(responseStats);
-            }
-            sender.sendTransaction(new Transaction(transaction,
-                                                   byteOutputStream.toByteArray(),
-                                                   DatagramConstants.NO_ERROR));
-        } catch (IOException exception) {
-            throw new BadPacketException("Failed to serialize server stats response: "
-                    + exception.getMessage());
-        }
+        sendReply(sender, transaction, server);
     }
 
     private static MessagePak readClientStats(Transaction transaction) throws BadPacketException {
@@ -151,7 +114,7 @@ public class BidirectionalServerStatsDatagramServer implements TransactionProtoc
 
     private static Optional<PublicKeyIdentity> extractIdentity(MessagePak clientStats)
             throws BadPacketException {
-        Optional<byte[]> encodedIdentity = clientStats.getByteArray(ServerStats.IDENTITY);
+        Optional<byte[]> encodedIdentity = clientStats.getByteArray(ServerStatsCard.IDENTITY);
         if (encodedIdentity.isEmpty()) {
             return Optional.empty();
         }

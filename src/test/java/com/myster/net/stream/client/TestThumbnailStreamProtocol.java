@@ -138,6 +138,9 @@ class TestThumbnailStreamProtocol {
             public void section(ConnectionContext context) throws IOException {
                 MessagePak stats = MessagePak.newEmpty();
                 stats.putString("/name", "after thumbnails");
+                stats.putInt("/Port", 6669);
+                stats.putString("/Destination", "127.0.0.1:53531");
+                stats.putStringArray("/publicAddresses");
                 context.socket().out.writeMessagePack(stats);
                 context.socket().out.flush();
             }

@@ -16,6 +16,7 @@ import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,8 @@ import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.DatagramEncryptUtil;
@@ -33,7 +36,6 @@ import com.myster.net.datagram.client.EncryptingStandardDatagramClientImpl;
 import com.myster.net.server.datagram.BidirectionalServerStatsDatagramServer;
 import com.myster.net.server.datagram.EncryptedDatagramServer;
 import com.myster.net.server.datagram.ServerStatsDatagramServer;
-import com.myster.net.stream.server.ServerStats;
 import com.myster.tracker.MysterServerPool;
 import com.myster.tracker.PublicKeyIdentity;
 import com.myster.type.MysterType;
@@ -68,11 +70,26 @@ class TestBidirectionalServerStatsDatagramProtocol {
         verify(pool, never()).suggestAddress(correctedAddress);
         assertEquals(1, replies.size());
         MessagePak response = client.getObjectFromTransaction(replies.getFirst());
-        assertEquals("server", response.getString(ServerStats.SERVER_NAME).orElseThrow());
-        assertEquals("Server description", response.getString(ServerStats.SERVER_DESCRIPTION).orElseThrow());
-        assertEquals(7002, response.getInt(ServerStats.PORT).orElseThrow());
+        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        assertEquals("Server description", response.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
+        assertEquals(7002, response.getInt(ServerStatsCard.PORT).orElseThrow());
         assertArrayEquals(serverKeyPair.getPublic().getEncoded(),
-                          response.getByteArray(ServerStats.IDENTITY).orElseThrow());
+                          response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
+    }
+
+    @Test
+    void authenticatedCardSuggestsTheObservedAndAdvertisedAddressesWithTheSameKey() throws Exception {
+        var pool = mock(MysterServerPool.class);
+        var key = new PublicKeyIdentity(clientKeyPair.getPublic());
+        var payload = card(Optional.of(7001), Optional.of(key.getPublicKey()), "8.8.8.8:7001", "[2606::1]:7001");
+        var transaction = request(payload).withCallerCid(Optional.of(ServerCid.fromPublicKey(key.getPublicKey())));
+
+        businessCardServer(pool, serverIdentity(), initializedFileManager())
+                .transactionReceived(_ -> {}, transaction, null);
+
+        for (String address : List.of("127.0.0.1:7001", "8.8.8.8:7001", "[2606::1]:7001")) {
+            verify(pool).suggestAddress(MysterAddress.createMysterAddress(address), key);
+        }
     }
 
     @Test
@@ -101,22 +118,32 @@ class TestBidirectionalServerStatsDatagramProtocol {
         assertEquals(1, replies.size());
         assertEquals(DatagramConstants.STLS_CODE, replies.getFirst().getTransactionCode());
         MessagePak response = encryptedClient.getObjectFromTransaction(replies.getFirst());
-        assertEquals("server", response.getString(ServerStats.SERVER_NAME).orElseThrow());
+        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
         verify(pool).suggestAddress(
                 MysterAddress.createMysterAddress("127.0.0.1:7001"),
                 new PublicKeyIdentity(clientKeyPair.getPublic()));
     }
 
     @Test
-    void missingAndInvalidPortsNeverReachThePool() throws Exception {
+    void missingPortUsesDefaultServicePortForSourceAndPublicAddresses() throws Exception {
+        var pool = mock(MysterServerPool.class);
+        var key = new PublicKeyIdentity(clientKeyPair.getPublic());
+        var payload = card(Optional.empty(), Optional.of(key.getPublicKey()), "8.8.8.8");
+        var transaction = request(payload).withCallerCid(Optional.of(ServerCid.fromPublicKey(key.getPublicKey())));
+
+        businessCardServer(pool, serverIdentity(), initializedFileManager())
+                .transactionReceived(_ -> {}, transaction, null);
+
+        verify(pool).suggestAddress(MysterAddress.createMysterAddress("127.0.0.1:6669"), key);
+        verify(pool).suggestAddress(MysterAddress.createMysterAddress("8.8.8.8:6669"), key);
+    }
+
+    @Test
+    void invalidPortsNeverReachThePool() throws Exception {
         MysterServerPool pool = mock(MysterServerPool.class);
         BidirectionalServerStatsDatagramServer server = businessCardServer(
                 pool, serverIdentity(), initializedFileManager());
 
-        assertThrows(BadPacketException.class,
-                     () -> server.transactionReceived(_ -> {},
-                             request(card(Optional.empty(), Optional.of(clientKeyPair.getPublic()))),
-                             null));
         for (int invalidPort : new int[] { -1, 0, 65536 }) {
             assertThrows(BadPacketException.class,
                          () -> server.transactionReceived(_ -> {},
@@ -142,8 +169,10 @@ class TestBidirectionalServerStatsDatagramProtocol {
                      () -> server.transactionReceived(_ -> {},
                              request(new byte[] { 0, 0, 0, 20, 1 }), null));
         MessagePak invalidIdentity = MessagePak.newEmpty();
-        invalidIdentity.putInt(ServerStats.PORT, 7001);
-        invalidIdentity.putByteArray(ServerStats.IDENTITY, new byte[] { 1, 2, 3 });
+        invalidIdentity.putString("/Destination", "127.0.0.1:7002");
+        invalidIdentity.putStringArray("/publicAddresses");
+        invalidIdentity.putInt(ServerStatsCard.PORT, 7001);
+        invalidIdentity.putByteArray(ServerStatsCard.IDENTITY, new byte[] { 1, 2, 3 });
         assertThrows(BadPacketException.class,
                      () -> server.transactionReceived(_ -> {},
                              request(encode(invalidIdentity)), null));
@@ -206,20 +235,17 @@ class TestBidirectionalServerStatsDatagramProtocol {
                                      null);
 
         MessagePak response = client.getObjectFromTransaction(replies.getFirst());
-        assertEquals(7002, response.getInt(ServerStats.PORT).orElseThrow());
-        assertEquals("server", response.getString(ServerStats.SERVER_NAME).orElseThrow());
-        assertEquals("Server description", response.getString(ServerStats.SERVER_DESCRIPTION).orElseThrow());
+        assertEquals(7002, response.getInt(ServerStatsCard.PORT).orElseThrow());
+        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        assertEquals("Server description", response.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
         assertArrayEquals(serverKeyPair.getPublic().getEncoded(),
-                          response.getByteArray(ServerStats.IDENTITY).orElseThrow());
+                          response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
     }
 
     @Test
     void legacyAndBidirectionalStatsCodesRemainIndependent() {
-        ServerStatsDatagramServer legacy = new ServerStatsDatagramServer(() -> "server",
-                                                                         () -> "Server description",
-                                                                         () -> 7002,
-                                                                         serverIdentity(),
-                                                                         initializedFileManager(), type -> Optional.empty());
+        ServerStatsDatagramServer legacy = new ServerStatsDatagramServer(
+                responder(serverIdentity()), initializedFileManager());
         BidirectionalServerStatsDatagramServer bidirectional = businessCardServer(
                 mock(MysterServerPool.class), serverIdentity(), initializedFileManager());
 
@@ -233,20 +259,23 @@ class TestBidirectionalServerStatsDatagramProtocol {
     private static BidirectionalServerStatsDatagramClient businessCardClient(
             Identity identity,
             FileTypeListManager fileManager) {
-        return new BidirectionalServerStatsDatagramClient(
-                "client", "Client description", 7001, identity, fileManager);
+        var server = new ServerStatsCard.LocalServer("client", "Client description", 7001, identity,
+                                                      _ -> Optional.empty(), new PublicAddressObservations());
+        return new BidirectionalServerStatsDatagramClient(server, fileManager,
+                new MysterAddress(java.net.InetAddress.ofLiteral("127.0.0.1"), 7002), Optional.empty());
     }
 
     private static BidirectionalServerStatsDatagramServer businessCardServer(
             MysterServerPool pool,
             Identity identity,
             FileTypeListManager fileManager) {
-        return new BidirectionalServerStatsDatagramServer(() -> "server",
-                                                          () -> "Server description",
-                                                          () -> 7002,
-                                                          identity,
-                                                          fileManager,
-                                                          pool, type -> Optional.empty());
+        return new BidirectionalServerStatsDatagramServer(responder(identity), fileManager, pool);
+    }
+
+    private static Supplier<ServerStatsCard.LocalServer> responder(Identity identity) {
+        var server = new ServerStatsCard.LocalServer("server", "Server description", 7002, identity,
+                                                      _ -> Optional.empty(), new PublicAddressObservations());
+        return () -> server;
     }
 
     private static Identity clientIdentity() {
@@ -269,11 +298,13 @@ class TestBidirectionalServerStatsDatagramProtocol {
         return fileManager;
     }
 
-    private static byte[] card(Optional<Integer> port, Optional<PublicKey> publicKey)
+    private static byte[] card(Optional<Integer> port, Optional<PublicKey> publicKey, String... hints)
             throws Exception {
         MessagePak card = MessagePak.newEmpty();
-        port.ifPresent(value -> card.putInt(ServerStats.PORT, value));
-        publicKey.ifPresent(value -> card.putByteArray(ServerStats.IDENTITY,
+        card.putString("/Destination", "127.0.0.1:7002");
+        card.putStringArray(ServerStatsCard.PUBLIC_ADDRESSES, hints);
+        port.ifPresent(value -> card.putInt(ServerStatsCard.PORT, value));
+        publicKey.ifPresent(value -> card.putByteArray(ServerStatsCard.IDENTITY,
                                                        value.getEncoded()));
         return encode(card);
     }

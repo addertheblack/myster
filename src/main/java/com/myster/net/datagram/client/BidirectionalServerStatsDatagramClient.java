@@ -1,18 +1,17 @@
 package com.myster.net.datagram.client;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Optional;
 
+import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
-import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
+import com.myster.net.MysterAddress;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.DatagramConstants;
-import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.client.MysterDataOutputStream;
 import com.myster.net.stream.server.NotInitializedException;
-import com.myster.net.stream.server.ServerStats;
-import com.myster.transaction.Transaction;
 
 /**
  * Client-side implementation of bidirectional server stats exchange.
@@ -27,32 +26,20 @@ import com.myster.transaction.Transaction;
  *
  * <p>This is the client-side counterpart to {@link com.myster.net.server.datagram.BidirectionalServerStatsDatagramServer}.
  */
-public class BidirectionalServerStatsDatagramClient implements StandardDatagramClientImpl<MessagePak> {
-    private final String serverName;
-    private final String serverDescription;
-    private final int port;
-    private final Identity identity;
-    private final FileTypeListManager fileManager;
+public class BidirectionalServerStatsDatagramClient extends ServerStatsDatagramClient {
+    private final ServerStatsCard.LocalServer server;
+    private final FileTypeListManager files;
+    private final MysterAddress target;
+    private final Optional<ServerCid> recipient;
 
-    /**
-     * Creates a new bidirectional server stats client.
-     *
-     * @param serverName our server's name
-     * @param serverDescription our server's description
-     * @param port our server's port
-     * @param identity our server's identity
-     * @param fileManager file manager for generating file statistics
-     */
-    public BidirectionalServerStatsDatagramClient(String serverName,
-                                                   String serverDescription,
-                                                   int port,
-                                                   Identity identity,
-                                                   FileTypeListManager fileManager) {
-        this.serverName = serverName;
-        this.serverDescription = serverDescription;
-        this.port = port;
-        this.identity = identity;
-        this.fileManager = fileManager;
+    /** An empty recipient identity limits this request to public file counts. */
+    public BidirectionalServerStatsDatagramClient(ServerStatsCard.LocalServer server, FileTypeListManager files,
+                                                   MysterAddress target, Optional<ServerCid> recipient) {
+        super(server.observations());
+        this.server = server;
+        this.files = files;
+        this.target = target;
+        this.recipient = recipient;
     }
 
     @Override
@@ -75,8 +62,7 @@ public class BidirectionalServerStatsDatagramClient implements StandardDatagramC
     @Override
     public byte[] getDataForOutgoingPacket() throws IOException {
         try {
-            return serialize(ServerStats.getServerStatsMessagePack(
-                    serverName, serverDescription, port, identity, fileManager));
+            return serialize(ServerStatsCard.getServerStatsMessagePack(server, target, files, recipient));
         } catch (NotInitializedException exception) {
             throw new IllegalStateException(
                     "Transaction 102 requires initialized shared file lists", exception);
@@ -89,20 +75,5 @@ public class BidirectionalServerStatsDatagramClient implements StandardDatagramC
             out.writeMessagePack(serverStats);
         }
         return byteOut.toByteArray();
-    }
-
-    /**
-     * Parses the remote server's stats from the transaction response.
-     *
-     * @param transaction the transaction response containing the remote server's stats
-     * @return MessagePak containing the remote server's stats
-     * @throws IOException if deserialization fails
-     */
-    @Override
-    public MessagePak getObjectFromTransaction(Transaction transaction) throws IOException {
-        try (MysterDataInputStream in =
-                new MysterDataInputStream(new ByteArrayInputStream(transaction.getData()))) {
-            return in.readMessagePack();
-        }
     }
 }

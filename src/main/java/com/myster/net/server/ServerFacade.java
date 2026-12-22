@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -23,6 +24,8 @@ import com.myster.access.AccessListReader;
 import com.myster.application.MysterGlobals;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.DatagramEncryptUtil;
 import com.myster.net.datagram.DatagramProtocolManager;
@@ -60,7 +63,7 @@ public class ServerFacade {
     private volatile boolean networkingStopped;
     private final Identity identity;
     private final FileTypeListManager fileManager;
-    private final AccessListReader accessListReader;
+    private final Supplier<ServerStatsCard.LocalServer> localServer;
     private MysterMdnsAnnouncer mdnsAnnouncer; // mDNS service announcer (optional)
 
     // Track protocols added to main port so we can move them when port changes
@@ -75,7 +78,8 @@ public class ServerFacade {
                         Identity identity,
                         FileTypeListManager fileManager,
                         AccessListReader accessListReader,
-                        ServerEventDispatcher serverDispatcher) {
+                        ServerEventDispatcher serverDispatcher,
+                        PublicAddressObservations observations) {
         this.tracker = tracker;
         this.pool = pool;
         this.preferences = preferences;
@@ -83,7 +87,13 @@ public class ServerFacade {
         this.transactionManager = transactionManager;
         this.identity = identity;
         this.fileManager = fileManager;
-        this.accessListReader = accessListReader;
+        AccessListReader access = accessListReader == null ? _ -> Optional.empty() : accessListReader;
+        localServer = () -> new ServerStatsCard.LocalServer(preferences.getIdentityName(),
+                                                            preferences.getDescription(),
+                                                            preferences.getServerPort(),
+                                                            identity,
+                                                            access,
+                                                            observations);
         this.serverDispatcher = serverDispatcher;
         this.operatorExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.connectionExecutor = Executors.newFixedThreadPool(MAX_CONNECTION_WORKERS,
@@ -174,12 +184,7 @@ public class ServerFacade {
      */
     public void initLanResourceDiscovery(List<Operator> operatorList)
             throws  SocketException {
-        Map<Integer, ConnectionSection> discoverySections = Map.of(ServerStats.NUMBER,
-                new ServerStats(preferences::getIdentityName,
-                                preferences::getDescription,
-                                preferences::getServerPort,
-                                identity,
-                                accessListReader));
+        Map<Integer, ConnectionSection> discoverySections = Map.of(ServerStats.NUMBER, new ServerStats(localServer));
         Consumer<Socket> serviceDiscoveryPort = connectionConsumer(discoverySections);
         List<InetAddress> publicLandAddresses = ServerUtils.findMyLanAddress();
         for (InetAddress publicLandAddress : publicLandAddresses) {
@@ -201,23 +206,16 @@ public class ServerFacade {
         transactionManager.removeTransactionProtocol(MysterGlobals.DEFAULT_SERVER_PORT,
                 DatagramConstants.BIDIRECTIONAL_SERVER_STATS_TRANSACTION_CODE);
         addDatagramTransactions(MysterGlobals.DEFAULT_SERVER_PORT,
-                                new ServerStatsDatagramServer(preferences::getIdentityName,
-                                                              preferences::getDescription,
-                                                              preferences::getServerPort,
-                                                              identity,
-                                                              fileManager,
-                                                              accessListReader),
-                                new BidirectionalServerStatsDatagramServer(preferences::getIdentityName,
-                                                                           preferences::getDescription,
-                                                                           preferences::getServerPort,
-                                                                           identity,
-                                                                           fileManager,
-                                                                           pool,
-                                                                           accessListReader));
-
+                                new ServerStatsDatagramServer(localServer, fileManager),
+                                new BidirectionalServerStatsDatagramServer(localServer, fileManager, pool));
     }
 
-
+    /** Register the same stats producer on the service and LAN discovery ports. */
+    public void addServerStats() {
+        addConnectionSection(new ServerStats(localServer));
+        addDatagramTransactions(new ServerStatsDatagramServer(localServer, fileManager),
+                                new BidirectionalServerStatsDatagramServer(localServer, fileManager, pool));
+    }
     /**
      * Initializes mDNS service announcement for LAN discovery.
      * Always starts mDNS announcing the configured server port, regardless of

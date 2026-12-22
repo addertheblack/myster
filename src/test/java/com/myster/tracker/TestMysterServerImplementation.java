@@ -11,6 +11,7 @@ import java.security.PublicKey;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 
+import com.myster.net.PeerAddressPolicy;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -22,8 +23,8 @@ import com.myster.identity.Identity;
 import com.myster.mml.MMLException;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.client.PingResponse;
-import com.myster.net.stream.server.ServerStats;
 import com.myster.type.MysterType;
 
 class TestMysterServerImplementation {
@@ -52,7 +53,7 @@ class TestMysterServerImplementation {
         var provider = mock(IdentityProvider.class);
         when(provider.getAddresses(id)).thenReturn(new MysterAddress[] { ipv6, ipv4 });
         var stats = MessagePak.newEmpty();
-        stats.putInt(ServerStats.NUMBER_OF_FILES + new MysterType(new byte[16]), 0);
+        stats.putInt(ServerStatsCard.NUMBER_OF_FILES + new MysterType(new byte[16]), 0);
         var server = new MysterServerImplementation(prefs, provider, stats, id, ipv6);
         server.save();
         Assertions.assertEquals("[2001:db8::1]:7000 192.0.2.4",
@@ -78,7 +79,9 @@ class TestMysterServerImplementation {
         Semaphore sem = new Semaphore(0);
         
         MapPreferences p = new MapPreferences();
-        IdentityTracker it = new IdentityTracker(a -> PromiseFuture.newPromiseFuture(new PingResponse(a, 1)), (_)->{ sem.release(); }, (_)->{});
+        IdentityTracker it = new IdentityTracker(a -> PromiseFuture.newPromiseFuture(new PingResponse(a, 1)),
+                                                 (_)->{ sem.release(); },
+                                                 (_)->{}, new PeerAddressPolicy(true, true));
         MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
         
         
@@ -87,12 +90,12 @@ class TestMysterServerImplementation {
         byte[] key = publicKey.getEncoded(); // this is the Full key now
         MysterIdentity id = new PublicKeyIdentity(publicKey);
         MessagePak stats = MessagePak.newEmpty();
-        stats.putString(ServerStats.SERVER_NAME, "Mr. Magoo");
-        stats.putString(ServerStats.MYSTER_VERSION, "10");
-        stats.putByteArray(ServerStats.IDENTITY, key);
-        stats.putLong(ServerStats.UPTIME, 1000l);
-        stats.putInt(ServerStats.PORT, 1234);
-        stats.putInt(ServerStats.NUMBER_OF_FILES + type, 0); // the toString of type is the right string value for here
+        stats.putString(ServerStatsCard.SERVER_NAME, "Mr. Magoo");
+        stats.putString(ServerStatsCard.MYSTER_VERSION, "10");
+        stats.putByteArray(ServerStatsCard.IDENTITY, key);
+        stats.putLong(ServerStatsCard.UPTIME, 1000l);
+        stats.putInt(ServerStatsCard.PORT, 1234);
+        stats.putInt(ServerStatsCard.NUMBER_OF_FILES + type, 0); // the toString of type is the right string value for here
         
         MysterServerImplementation impl = new MysterServerImplementation(p, it, stats, id, address);
         var addresses = impl.getAddresses();
@@ -118,9 +121,9 @@ class TestMysterServerImplementation {
         IdentityProvider provider = mock(IdentityProvider.class);
         when(provider.getAddresses(serverIdentity)).thenReturn(new MysterAddress[] { address });
         MessagePak stats = MessagePak.newEmpty();
-        String fileCountPath = ServerStats.NUMBER_OF_FILES + new MysterType(new byte[16]);
+        String fileCountPath = ServerStatsCard.NUMBER_OF_FILES + new MysterType(new byte[16]);
         stats.putInt(fileCountPath, 0);
-        stats.putString(ServerStats.SERVER_DESCRIPTION, "🙂".repeat(256));
+        stats.putString(ServerStatsCard.SERVER_DESCRIPTION, "🙂".repeat(256));
 
         MysterServerImplementation impl = new MysterServerImplementation(
                 preferences, provider, stats, serverIdentity, address);
@@ -129,12 +132,12 @@ class TestMysterServerImplementation {
                 preferences, provider, serverIdentity);
         Assertions.assertEquals("🙂".repeat(255), reloaded.getInterface().getServerDescription());
 
-        stats.putString(ServerStats.SERVER_DESCRIPTION, "");
+        stats.putString(ServerStatsCard.SERVER_DESCRIPTION, "");
         impl.refreshStats(stats, address);
         reloaded = new MysterServerImplementation(preferences, provider, serverIdentity);
         Assertions.assertEquals("", reloaded.getInterface().getServerDescription());
 
-        stats.putString(ServerStats.SERVER_DESCRIPTION, "Description before legacy update");
+        stats.putString(ServerStatsCard.SERVER_DESCRIPTION, "Description before legacy update");
         impl.refreshStats(stats, address);
         MessagePak legacyStats = MessagePak.newEmpty();
         legacyStats.putInt(fileCountPath, 0);

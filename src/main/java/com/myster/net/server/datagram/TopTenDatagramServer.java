@@ -1,27 +1,24 @@
 package com.myster.net.server.datagram;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
+import com.myster.access.AccessListReader;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramConstants;
+import com.myster.net.server.TopTenReply;
 import com.myster.net.stream.client.MysterDataInputStream;
-import com.myster.net.stream.client.MysterDataOutputStream;
-import com.myster.tracker.MysterServer;
 import com.myster.tracker.Tracker;
 import com.myster.transaction.Transaction;
 import com.myster.transaction.TransactionProtocol;
 import com.myster.transaction.TransactionSender;
-import com.myster.type.MysterType;
 
+/** Transaction 10 uses the authenticated caller and observed source family. */
 public class TopTenDatagramServer implements TransactionProtocol {
-    public static final int NUMBER_OF_SERVERS_TO_RETURN = 100;
+    private final TopTenReply reply;
 
-    private final Tracker tracker;
-
-    public TopTenDatagramServer(Tracker tracker) {
-        this.tracker = tracker;
+    public TopTenDatagramServer(Tracker tracker, AccessListReader access) {
+        reply = new TopTenReply(tracker, access);
     }
 
     @Override
@@ -29,62 +26,14 @@ public class TopTenDatagramServer implements TransactionProtocol {
         return DatagramConstants.TOP_TEN_TRANSACTION_CODE;
     }
 
-    
-    // unittest
     @Override
-    public void transactionReceived(TransactionSender sender,
-                                    Transaction transaction,
-                                    Object transactionObject)
+    public void transactionReceived(TransactionSender sender, Transaction transaction, Object transactionObject)
             throws BadPacketException {
-        try {
-            tracker.addIp(transaction.getAddress());
-
-            MysterServer[] topTenServers = tracker.getTop(
-                    getTypeFromTransaction(transaction), NUMBER_OF_SERVERS_TO_RETURN);
-
-            String[] topTenStrings = (topTenServers == null ? new String[0]
-                    : new String[countServersReturned(topTenServers)]);
-
-            for (int i = 0; i < topTenStrings.length; i++) {
-                final var hack = i;
-                topTenStrings[i] = topTenServers[i].getBestAddress()
-                        .orElseGet(() -> topTenServers[hack].getAddresses()[0]).toString();
-            }
-
-            sender.sendTransaction(new Transaction(transaction, getBytesFromStrings(topTenStrings),
-                    DatagramConstants.NO_ERROR));
+        try (var in = new MysterDataInputStream(new ByteArrayInputStream(transaction.getData()))) {
+            var bytes = reply.encode(in.readType(), transaction.getAddress(), transaction.callerCid());
+            sender.sendTransaction(new Transaction(transaction, bytes, DatagramConstants.NO_ERROR));
         } catch (IOException ex) {
-            throw new BadPacketException("Bad packet " + ex);
+            throw new BadPacketException("Invalid Top Ten request", ex);
         }
-    }
-
-    private static int countServersReturned(MysterServer[] servers) {
-        for (int i = 0; i < servers.length; i++) {
-            if (servers[i] == null) {
-                return i;
-            }
-        }
-
-        return servers.length;
-    }
-
-    public static byte[] getBytesFromStrings(String[] addressesAsStrings) throws IOException {
-        ByteArrayOutputStream byteOutputStream = new ByteArrayOutputStream();
-        try (var out = new MysterDataOutputStream(byteOutputStream)) {
-            for (int i = 0; i < addressesAsStrings.length; i++) {
-                out.writeUTF(addressesAsStrings[i]);
-            }
-
-            out.writeUTF("");
-        }
-
-        return byteOutputStream.toByteArray();
-    }
-
-    @SuppressWarnings("resource")
-    private static MysterType getTypeFromTransaction(Transaction transaction) throws IOException {
-        byte[] bytes = transaction.getData();
-
-        return new MysterDataInputStream(new ByteArrayInputStream(bytes)).readType();
     }
 }

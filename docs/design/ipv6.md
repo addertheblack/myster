@@ -177,8 +177,8 @@ When the responder's file lists are unavailable, return the same minimal card fo
 operations. Omit unavailable file counts. Preserve the existing optional identity and
 descriptive fields.
 
-Each card describes the sender's own server. The same fields are required on full and minimal
-cards and have the same meaning from the sender's perspective in either direction.
+Each card describes the sender's own server. Full and minimal cards use the same fields
+with the same meaning in either direction.
 
 | Field | MessagePak wire type | Represents | Meaning for the sender |
 |---|---|---|---|
@@ -190,9 +190,9 @@ Each address string represents one numeric IP and port using the D-002 syntax, f
 `"203.0.113.8:8000"` or `"[2001:db8::8]:8000"`. Use MessagePak's `putString` for
 `/Destination` and `putStringArray` for `/publicAddresses`. Parse each string as a
 `MysterAddress` on receipt. Bound the size of `/publicAddresses` and validate the fields
-before changing tracker state. Reject malformed or missing fields with one exception.
-On a 101 or 102 **reply**, use 6669 for a missing, mistyped or out-of-range `/Port`.
-An incoming 102 **request** still requires a valid port in 1–65535.
+before changing tracker state. Require `/Destination` and `/publicAddresses`.
+An omitted `/Port` means 6669 in both requests and replies. If the supplied port is
+mistyped or outside 1–65535, reject a 102 request and use 6669 for a 101 or 102 reply.
 Keep the observed peer route and configured port available for ordinary discovery.
 No legacy decoder, capability negotiation or retry of a failed 102 as 101 is required.
 
@@ -247,17 +247,18 @@ and configured port as today.
 
 **Verifying a peer.** Filter each received `/publicAddresses` entry before probing it.
 Skip excluded entries and keep eligible ones as hints. Keep anonymous peers on
-the existing path. For authenticated peers, deduplicate and rate-limit alternate checks,
-without recursively starting new checks on every card. Reuse the pool's TCP ping and
-expected-key UDP stats exchange. Confirm the same identity at the candidate before sharing
+the existing path. Submit each eligible address from an authenticated card through
+`suggestAddress` with the same key. A reply can introduce more addresses. The pool
+checks the dead-address cache, suppresses repeat suggestions for a minute and shares
+in-flight checks. Reuse the pool's TCP ping and expected-key UDP stats exchange. Confirm the same identity at the candidate before sharing
 it through Top Ten or 3DNS. An IPv4-only intermediary cannot verify an IPv6 candidate.
 Do not let one failed alternate displace a working address.
 
 **Port correction.** Keep one configured service port for LAN and internet access.
 Router forwarding must preserve that port for TCP and UDP. Separate external port
-configuration is outside the IPv6 project. Keep `MysterServerPoolImpl.serverStatsCallback`'s
-correction to `/Port`. For example, a LAN discovery reply from 6669 advertising 8000
-points to the same IP on 8000. During a 102 exchange, combine the observed sender IP
+configuration is outside the IPv6 project. Each check uses the supplied IP and port.
+A LAN discovery reply from 6669 advertising 8000 records that IP on 8000 without
+an immediate retry. Verify it on 8000 before sharing it. During a 102 exchange, combine the observed sender IP
 with its advertised service port. Skip individual `/publicAddresses` entries whose
 port disagrees with `/Port`. Preserve healthy siblings when a verification fails.
 

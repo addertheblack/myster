@@ -7,11 +7,14 @@ import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TimerTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.logging.Logger;
 import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
@@ -22,11 +25,14 @@ import com.general.thread.PromiseFutures;
 import com.myster.cid.ServerCid;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.PeerAddressPolicy;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.MysterDatagram;
 import com.myster.net.client.MysterStream;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.server.ServerUtils;
-import com.myster.net.stream.server.ServerStats;
+import com.myster.threedns.ThreeDnsAddressCandidate;
+import com.myster.threedns.ThreeDnsAddressCandidateSet;
 
 import static com.myster.tracker.MysterServerImplementation.computeNodeNameFromIdentity;
 
@@ -37,8 +43,8 @@ import static com.myster.tracker.MysterServerImplementation.computeNodeNameFromI
 public class MysterServerPoolImpl implements MysterServerPool {
     private static final Logger log = Logger.getLogger(MysterServerPoolImpl.class.getName());
     private static final java.util.Timer timer = new java.util.Timer();
-    private static final int DEFAULT_NEIGHBORS_PER_SIDE = 2;
-    private static final int MAX_NEIGHBORS_PER_SIDE = 4;
+    private static final long SUGGESTION_COOLDOWN_NANOS = TimeUnit.MINUTES.toNanos(1);
+    private static final int MAX_RECENT_SUGGESTIONS = 512;
 
     // MysterIPPool stores all its ips
     private static final String PREF_NODE_NAME = "Tracker.MysterIPPool";
@@ -52,11 +58,19 @@ public class MysterServerPoolImpl implements MysterServerPool {
     private final MysterDatagram datagram;
     private final Preferences preferences;
     private final IdentityTracker identityTracker;
+    private final PeerAddressPolicy policy;
 
     private final NewGenericDispatcher<MysterPoolListener> dispatcher = new NewGenericDispatcher<>(MysterPoolListener.class, TrackerUtils.INVOKER);
 
-    private final Map<MysterAddress, PromiseFuture<MysterServer>> outstandingServerFutures =
-            new HashMap<>();
+    private record Refresh(MysterAddress address, Optional<PublicKeyIdentity> expected) {}
+
+    private final Map<Refresh, PromiseFuture<MysterServer>> outstandingServerFutures = new HashMap<>();
+    private final LinkedHashMap<Refresh, Long> recentSuggestions = new LinkedHashMap<>();
+    private boolean closed;
+    private long sequence;
+
+    // A late response for the former service port must not prune a newer address.
+    private final Map<MysterIdentity, Long> confirmedAt = new HashMap<>();
     
     // This is so we can stop the GC for garbage collecting our weakly references stuff until the IP lists have
     // had a change to get references to things
@@ -64,6 +78,11 @@ public class MysterServerPoolImpl implements MysterServerPool {
     private TimerTask task;
 
     public MysterServerPoolImpl(Preferences prefs, MysterStream stream, MysterDatagram datagram) {
+        this(prefs, stream, datagram, PeerAddressPolicy.system());
+    }
+
+    MysterServerPoolImpl(Preferences prefs, MysterStream stream, MysterDatagram datagram, PeerAddressPolicy policy) {
+        this.policy = policy;
         this.preferences = prefs.node(PREF_NODE_NAME);
         this.stream = java.util.Objects.requireNonNull(stream, "stream");
         this.datagram = java.util.Objects.requireNonNull(datagram, "datagram");
@@ -74,7 +93,8 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
         identityTracker = new IdentityTracker(address -> datagram.ping(new ParamBuilder(address)),
                                               dispatcher.fire()::serverPing,
-                                              dispatcher.fire()::deadServer);
+                                              dispatcher.fire()::deadServer,
+                                              policy);
 
         try {
             String[] dirList = preferences.childrenNames();
@@ -92,10 +112,19 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     private void restoreMysterServer(String nodeName, Preferences serverNode) throws BackingStoreException {
         var addresses = MysterServerImplementation.extractAddresses(serverNode);
-        var identity = MysterServerImplementation.extractIdentity(serverNode, nodeName, addresses);
+        var supported = addresses.stream().filter(policy::supports).toList();
+        if (supported.isEmpty() && !addresses.isEmpty()) {
+            return;
+        }
+
+        var identity = MysterServerImplementation.extractIdentity(serverNode, nodeName, supported);
 
         if (identity.isEmpty() ) {
             serverNode.removeNode();
+            return;
+        }
+
+        if (supported.isEmpty()) {
             return;
         }
 
@@ -103,11 +132,15 @@ public class MysterServerPoolImpl implements MysterServerPool {
         addToDataStructures(server);
         hardLinks.add(server);
 
-        addresses.forEach(address -> identityTracker.addIdentity(server.getIdentity(), address));
+        supported.forEach(address -> identityTracker.addIdentity(server.getIdentity(), address));
     }
 
     public void clearHardLinks() {
         hardLinks.clear();
+    }
+
+    public void networkChanged() {
+        identityTracker.networkChanged();
     }
 
     public synchronized void startRefreshTimer() {
@@ -124,19 +157,11 @@ public class MysterServerPoolImpl implements MysterServerPool {
         timer.schedule(task, 10000, 1000 * 60 * 10);
     }
 
-    private void refreshAllMysterServers() {
-        List<MysterAddress> copy = new ArrayList<>();
-        synchronized (this) {
-            copy = cache.values().stream()
-                    .map(WeakReference::get)
-                    .filter(s -> s != null)
-                    .map(MysterServerImplementation::getBestAddress)
-                    .filter(Optional::isPresent)
-                    .map(Optional::get)
-                    .toList();
-        }
-
-        copy.forEach(this::refreshMysterServer);
+    /** Refresh stats once per server. IdentityTracker pings each address independently. */
+    void refreshAllMysterServers() {
+        List<MysterAddress> addresses = new ArrayList<>();
+        forEach(server -> server.getBestAddress().ifPresent(addresses::add));
+        addresses.forEach(this::refreshMysterServer);
     }
 
     @Override
@@ -146,31 +171,66 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     @Override
     public Optional<PublicKey> lookupIdentityFromCid(ServerCid cid) {
-        var identity = identityTracker.getIdentityFromCid(cid);
-        if (identity.isEmpty()) {
-            return Optional.empty();
-        }
+        return publicKeyIdentity(cid).map(PublicKeyIdentity::getPublicKey);
+    }
 
-        return identity
+    private Optional<PublicKeyIdentity> publicKeyIdentity(ServerCid cid) {
+        return identityTracker.getIdentityFromCid(cid)
                 .filter(PublicKeyIdentity.class::isInstance)
-                .map(PublicKeyIdentity.class::cast)
-                .map(PublicKeyIdentity::getPublicKey);
-
+                .map(PublicKeyIdentity.class::cast);
     }
 
     @Override
     public synchronized IdentityNeighborSet findClosestByCid(ServerCid target, int perSideLimit) {
-        int limit = normalizeNeighborLimit(perSideLimit);
+        var matches = findClosest(target, perSideLimit, this::liveIdentity);
+        return new IdentityNeighborSet(matches.exact(), matches.left(), matches.right());
+    }
 
-        Optional<PublicKeyIdentity> exact = identityTracker.getIdentityFromCid(target)
-                .filter(PublicKeyIdentity.class::isInstance)
-                .map(PublicKeyIdentity.class::cast)
-                .filter(this::isUsableThreeDnsIdentity);
+    private Optional<PublicKeyIdentity> liveIdentity(PublicKeyIdentity key) {
+        return getCachedMysterServer(key)
+                .filter(server -> server.isUp() && server.getUpAddresses().length > 0)
+                .map(_ -> key);
+    }
 
-        List<PublicKeyIdentity> left = collectClosest(target, IdentityTracker.Direction.LEFT, limit, exact);
-        List<PublicKeyIdentity> right = collectClosest(target, IdentityTracker.Direction.RIGHT, limit, exact);
+    @Override
+    public Optional<MysterAddress> selectDiscoveryAddress(MysterIdentity identity, MysterAddress requester) {
+        return identityTracker.selectDiscoveryAddress(identity, requester);
+    }
 
-        return new IdentityNeighborSet(exact, left, right);
+    @Override
+    public synchronized ThreeDnsAddressCandidateSet findClosestForDiscovery(ServerCid target, int perSideLimit,
+                                                                           MysterAddress requester) {
+        var matches = findClosest(target, perSideLimit, key -> referral(key, requester));
+        return new ThreeDnsAddressCandidateSet(matches.exact(), matches.left(), matches.right());
+    }
+
+    private Optional<ThreeDnsAddressCandidate> referral(PublicKeyIdentity key, MysterAddress requester) {
+        return getMysterIP(key).flatMap(_ -> selectDiscoveryAddress(key, requester))
+                .map(address -> new ThreeDnsAddressCandidate(key, address));
+    }
+
+    private record Neighbors<T>(Optional<T> exact, List<T> left, List<T> right) {}
+
+    /** Apply the same selection to all three groups. Only accepted neighbors count toward each side's limit. */
+    private <T> Neighbors<T> findClosest(ServerCid target,
+                                         int perSideLimit,
+                                         Function<PublicKeyIdentity, Optional<T>> select) {
+        int limit = ThreeDnsAddressCandidateSet.normalizePerSideLimit(perSideLimit);
+        return new Neighbors<>(publicKeyIdentity(target).flatMap(select),
+                               collectClosest(target, IdentityTracker.Direction.LEFT, limit, select),
+                               collectClosest(target, IdentityTracker.Direction.RIGHT, limit, select));
+    }
+
+    private <T> List<T> collectClosest(ServerCid target,
+                                       IdentityTracker.Direction direction,
+                                       int limit,
+                                       Function<PublicKeyIdentity, Optional<T>> select) {
+        List<T> results = new ArrayList<>(limit);
+        identityTracker.findClosest(target, direction, key -> {
+            select.apply(key).ifPresent(results::add);
+            return results.size() < limit;
+        });
+        return results;
     }
 
     @Override
@@ -193,41 +253,36 @@ public class MysterServerPoolImpl implements MysterServerPool {
         suggestAddress(address, Optional.of(identity));
     }
 
-    private void suggestAddress(MysterAddress address,
-                                Optional<PublicKeyIdentity> expectedIdentity) {
-        if (address.getInetAddress().isAnyLocalAddress()) {
+    private void suggestAddress(MysterAddress address, Optional<PublicKeyIdentity> expectedIdentity) {
+        if (closed || !policy.supports(address) || deadCache.isDeadAddress(address)) {
             return;
         }
 
-        Optional<MysterIdentity> identity = identityTracker.getIdentity(address);
-
-        boolean knownIdentityMatchesHint = expectedIdentity.isEmpty()
-                || identity.filter(expectedIdentity.get()::equals).isPresent();
-        if (knownIdentityMatchesHint && identity.isPresent()) {
-            Optional<MysterServer> cachedServer = getCachedMysterServer(identity.get());
-            if (cachedServer.isPresent()) {
-                // If the identity and server are known but someone is
-                // suggesting the IP then maybe we should double check to see if the IP
-                // is up. If it's down it might be worth a re-ping
-                identityTracker.receivedUpNotification(address);
-                return;
-            }
-        }
-
-        if (deadCache.isDeadAddress(address)) {
+        var known = identityTracker.getIdentity(address);
+        var key = expectedIdentity.or(() -> known.filter(PublicKeyIdentity.class::isInstance)
+                                                  .map(PublicKeyIdentity.class::cast));
+        var request = new Refresh(address, key);
+        long now = System.nanoTime();
+        Long last = recentSuggestions.get(request);
+        if (last != null && now - last < SUGGESTION_COOLDOWN_NANOS) {
             return;
         }
-        
-        if (outstandingServerFutures.containsKey(address)) {
-            return;
+        recentSuggestions.putLast(request, now);
+        if (recentSuggestions.size() > MAX_RECENT_SUGGESTIONS) {
+            recentSuggestions.pollFirstEntry();
         }
 
-        refreshMysterServer(address, expectedIdentity);
+        if (known.isPresent() && (key.isEmpty() || identityTracker.isVerified(key.get(), address))
+                && getCachedMysterServer(known.get()).isPresent()) {
+            identityTracker.receivedUpNotification(address);
+            return;
+        }
+        refresh(request);
     }
 
     @Override
     public synchronized PromiseFuture<MysterServer> resolveServer(MysterAddress address) {
-        if (address.getInetAddress().isAnyLocalAddress()) {
+        if (!policy.supports(address)) {
             return PromiseFuture.newPromiseFutureException(
                     new IOException("Address cannot identify a remote server"));
         }
@@ -235,7 +290,12 @@ public class MysterServerPoolImpl implements MysterServerPool {
         // The pool owns the shared refresh. Each API caller owns only its request future;
         // cancelling that request must not cancel other callers or prevent the pool update.
         return PromiseFuture.newPromiseFuture(result ->
-                refreshMysterServer(address, Optional.empty()).addSynchronousCallback(result::setCallResult));
+                refreshMysterServer(address).addSynchronousCallback(result::setCallResult));
+    }
+
+    private Optional<PublicKeyIdentity> knownKey(MysterAddress address) {
+        return identityTracker.getIdentity(address).filter(PublicKeyIdentity.class::isInstance)
+                .map(PublicKeyIdentity.class::cast);
     }
 
     @Override
@@ -258,17 +318,6 @@ public class MysterServerPoolImpl implements MysterServerPool {
         }
     }
 
-    private static MysterIdentity extractIdentity(MysterAddress address, MessagePak serverStats) {
-        Optional<byte[]> publicKeyOpt = serverStats.getByteArray(ServerStats.IDENTITY);
-        if (publicKeyOpt.isEmpty()) {
-            return new MysterAddressIdentity(address);
-        }
-
-        return com.myster.identity.Util.publicKeyFromBytes(publicKeyOpt.get())
-                .<MysterIdentity> map(PublicKeyIdentity::new)
-                .orElse(new MysterAddressIdentity(address));
-    }
-    
     @Override
     public synchronized void suggestAddress(String address) {
         PromiseFutures.execute(() -> MysterAddress.createMysterAddress(address))
@@ -315,78 +364,152 @@ public class MysterServerPoolImpl implements MysterServerPool {
         return (getMysterIP(k).isPresent());
     }
 
-    /**
-     * Package protected for unit tests
-     */
     PromiseFuture<MysterServer> refreshMysterServer(MysterAddress address) {
-        return refreshMysterServer(address, Optional.empty());
+        return refresh(new Refresh(address, knownKey(address)));
     }
 
-    private synchronized PromiseFuture<MysterServer> refreshMysterServer(
-            MysterAddress address,
-            Optional<PublicKeyIdentity> expectedIdentity) {
-        PromiseFuture<MysterServer> existing = outstandingServerFutures.get(address);
+    private synchronized PromiseFuture<MysterServer> refresh(Refresh request) {
+        if (closed || !policy.supports(request.address)) {
+            return PromiseFuture.newPromiseFutureException(new IOException("Unavailable address " + request.address));
+        }
+
+        var existing = outstandingServerFutures.get(request);
         if (existing != null && !existing.isDone()) {
             return existing;
         }
 
-        PromiseFuture<MysterServer> resolved = PromiseFutures.execute(() -> {
-            try (var socket = stream.makeStreamConnection(address)) {
-                return stream.ping(socket);
-            } catch (Exception _) {
-                return false;
-            }
-        }).mapAsyncInline(result -> {
-            if (!result) {
-                return PromiseFuture.newPromiseFutureException(new IOException("TCP PING Failed"));
-            }
-
-            ParamBuilder params = new ParamBuilder(address);
-            if (expectedIdentity.isPresent()) {
-                params = params.withExpectedServerPublicKey(expectedIdentity.get().getPublicKey());
-            }
-            return datagram.getBidirectionalServerStats(params);
-        }).mapAsyncInline(statsMessage -> {
-            if (expectedIdentity.isPresent()
-                    && !hasExpectedIdentity(statsMessage, expectedIdentity.get())) {
-                return PromiseFuture.newPromiseFutureException(
-                        new IOException("Server stats identity did not match business card"));
-            }
-            return PromiseFuture.newPromiseFuture(statsMessage);
-        }).mapAsync(statsMessage -> PromiseFuture.newPromiseFuture(
-                serverStatsCallback(address, statsMessage)), TrackerUtils.INVOKER);
-
-        outstandingServerFutures.put(address, resolved);
+        long started = ++sequence;
+        var resolved = exchange(request, started);
+        outstandingServerFutures.put(request, resolved);
         resolved.withInvoker(TrackerUtils.INVOKER).addExceptionListener(ex -> {
-            log.info("Address not a server: " + address + " - " + ex.getMessage());
-            deadCache.addDeadAddress(address);
+            log.fine("Address not a server: " + request.address + " - " + ex.getMessage());
+
+            synchronized (MysterServerPoolImpl.this) {
+                if (request.expected.isEmpty()) {
+                    deadCache.addDeadAddress(request.address);
+                } else {
+                    identityTracker.invalidateVerification(request.expected.get(), request.address, started);
+                }
+            }
         }).addFinallyListener(() -> {
             synchronized (MysterServerPoolImpl.this) {
-                outstandingServerFutures.remove(address, resolved);
+                outstandingServerFutures.remove(request, resolved);
             }
         });
-
         return resolved;
+    }
+
+    /** Use the authenticated stream key for the datagram even when bootstrapping a new identity. */
+    private PromiseFuture<MysterServer> exchange(Refresh request, long started) {
+        var address = request.address;
+        return PromiseFutures.execute(() -> {
+            var params = new ParamBuilder(address);
+            if (request.expected.isPresent()) {
+                params = params.withExpectedServerPublicKey(request.expected.get().getPublicKey());
+            }
+
+            try (var socket = stream.makeStreamConnection(params)) {
+                if (!stream.ping(socket)) {
+                    throw new IOException("TCP ping failed");
+                }
+
+                var peer = socket.getAuthenticatedPeerKey().map(PublicKeyIdentity::new);
+                if (request.expected.isPresent() && !request.expected.equals(peer)) {
+                    throw new IOException("Unexpected TLS peer");
+                }
+
+                return peer;
+            }
+        }).mapAsyncInline(peer -> {
+            var params = new ParamBuilder(address);
+            if (peer.isPresent()) {
+                params = params.withExpectedServerPublicKey(peer.get().getPublicKey());
+            }
+
+            try {
+                return datagram.getBidirectionalServerStats(params)
+                        .mapAsync(stats -> commit(address, peer, stats, started), TrackerUtils.INVOKER);
+            } catch (RuntimeException failure) {
+                return PromiseFuture.newPromiseFutureException(failure);
+            }
+        });
+    }
+
+    /** Apply the advertised service port without issuing a second stats request. */
+    private synchronized PromiseFuture<MysterServer> commit(MysterAddress contacted,
+                                                            Optional<PublicKeyIdentity> peer,
+                                                            MessagePak stats,
+                                                            long started) {
+        try {
+            if (closed || !policy.supports(contacted)) {
+                throw new IOException("Address no longer available");
+            }
+
+            if (peer.isPresent() && !hasExpectedIdentity(stats, peer.get())) {
+                throw new IOException("Unexpected server stats identity");
+            }
+
+            if (peer.isEmpty() && stats.getByteArray(ServerStatsCard.IDENTITY).isPresent()) {
+                throw new IOException("Cannot associate an unauthenticated server key");
+            }
+
+            var card = ServerStatsCard.decode(stats, false);
+            var service = new MysterAddress(contacted.getInetAddress(), card.port());
+            MysterIdentity identity = peer.isPresent() ? peer.get() : new MysterAddressIdentity(service);
+            var previous = identityTracker.getAddresses(identity);
+            boolean changedPort = previous.length > 0 && Arrays.stream(previous)
+                    .noneMatch(a -> a.getPort() == card.port());
+
+            if (changedPort) {
+                if (confirmedAt.getOrDefault(identity, 0L) > started) {
+                    throw new IOException("Stale port change");
+                }
+
+                if (ServerStatsCard.advertisedPort(stats).isEmpty()) {
+                    throw new IOException("Invalid advertised port cannot replace a known port");
+                }
+            }
+
+            var server = serverStatsCallback(contacted, service, stats, identity);
+            if (peer.isPresent()) {
+                var key = peer.get();
+                confirmedAt.merge(key, started, Math::max);
+
+                // A discovery listener can tell us the service port, but only that port can prove its identity.
+                if (contacted.equals(service)) {
+                    identityTracker.markVerified(key, contacted, started);
+                }
+
+                for (var hint : card.publicAddresses()) {
+                    if (!hint.equals(service)) {
+                        suggestAddress(hint, key);
+                    }
+                }
+            }
+
+            return PromiseFuture.newPromiseFuture(server);
+        } catch (IOException | RuntimeException failure) {
+            return PromiseFuture.newPromiseFutureException(failure);
+        }
     }
 
     private static boolean hasExpectedIdentity(MessagePak serverStats,
                                                PublicKeyIdentity expectedIdentity) {
-        return serverStats.getByteArray(ServerStats.IDENTITY)
+        return serverStats.getByteArray(ServerStatsCard.IDENTITY)
                 .map(encoded -> Arrays.equals(encoded,
                                               expectedIdentity.getPublicKey().getEncoded()))
                 .orElse(false);
     }
 
-    private synchronized MysterServer serverStatsCallback(MysterAddress addressIn,
-                                                          MessagePak statsMessage) {
-        MysterAddress address = MysterServerImplementation.extractCorrectedAddress(statsMessage, addressIn);
+    private MysterServer serverStatsCallback(MysterAddress addressIn,
+                                             MysterAddress address,
+                                             MessagePak statsMessage,
+                                             MysterIdentity identity) {
         deleteAddressBasedIdentitiesOnWrongPort(addressIn, address);
-        
-        var i = extractIdentity(address, statsMessage);
 
-        WeakReference<MysterServerImplementation> weakReference = cache.get(i);
+        WeakReference<MysterServerImplementation> weakReference = cache.get(identity);
         var s = weakReference != null ? weakReference.get() : null;
-        if (identityTracker.existsMysterIdentity(i) && s != null) {
+        if (identityTracker.existsMysterIdentity(identity) && s != null) {
             s.refreshStats(statsMessage, address);
 
             // this is to make unit tests work - otherwise it's all async and a pain to test
@@ -396,21 +519,20 @@ public class MysterServerPoolImpl implements MysterServerPool {
         }
 
         MysterServerImplementation server =
-                create(preferences.node(computeNodeNameFromIdentity(i).toString()),
+                create(preferences.node(computeNodeNameFromIdentity(identity).toString()),
                        statsMessage,
-                       i,
+                       identity,
                        address);
 
-        MysterServer serverinterface = server.getInterface();
+        MysterServer serverInterface = server.getInterface();
         
-        dispatcher.fire().serverRefresh(serverinterface);
+        dispatcher.fire().serverRefresh(serverInterface);
 
-        return serverinterface;
+        return serverInterface;
     }
 
     private void deleteAddressBasedIdentitiesOnWrongPort(MysterAddress addressIn,
                                                          MysterAddress address) {
-        
         if (!addressIn.equals(address)) {
             identityTracker.getIdentity(addressIn).ifPresent(addressInIdentity -> {
                 identityTracker.removeIdentity(addressInIdentity, addressIn);
@@ -433,6 +555,8 @@ public class MysterServerPoolImpl implements MysterServerPool {
      * Note that unit tests don't tend to init the task thread, though.
      */
     synchronized void close() {
+        closed = true;
+        outstandingServerFutures.values().forEach(PromiseFuture::cancel);
         identityTracker.close();
 
         if (task != null) {
@@ -450,41 +574,6 @@ public class MysterServerPoolImpl implements MysterServerPool {
         return Optional.ofNullable(s.get());
     }
 
-    private List<PublicKeyIdentity> collectClosest(ServerCid target,
-                                                   IdentityTracker.Direction direction,
-                                                   int limit,
-                                                   Optional<PublicKeyIdentity> exact) {
-        List<PublicKeyIdentity> results = new ArrayList<>();
-        identityTracker.findClosest(target, direction, candidate -> {
-            if (exact.filter(candidate::equals).isPresent()) {
-                return true;
-            }
-
-            if (isUsableThreeDnsIdentity(candidate)) {
-                results.add(candidate);
-            }
-
-            return results.size() < limit;
-        });
-
-        return results;
-    }
-
-    private boolean isUsableThreeDnsIdentity(PublicKeyIdentity identity) {
-        return getMysterIP(identity)
-                .map(MysterServerImplementation::getInterface)
-                .filter(server -> server.isUp() && server.getUpAddresses().length > 0)
-                .isPresent();
-    }
-
-    private static int normalizeNeighborLimit(int perSideLimit) {
-        if (perSideLimit <= 0) {
-            return DEFAULT_NEIGHBORS_PER_SIDE;
-        }
-
-        return Math.min(perSideLimit, MAX_NEIGHBORS_PER_SIDE);
-    }
-    
     private synchronized MysterServerImplementation create(Preferences prefs,
                                                            MessagePak serverStats,
                                                            MysterIdentity identity,
@@ -506,8 +595,16 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     private synchronized void removeServer(MysterIdentity identity) {
         cache.remove(identity);
+        confirmedAt.remove(identity);
         
         for (MysterAddress address : identityTracker.getAddresses(identity)) {
+            // Once the cached server is gone, the next suggestion must be able to rediscover it.
+            recentSuggestions.remove(new Refresh(address, Optional.empty()));
+
+            if (identity instanceof PublicKeyIdentity key) {
+                recentSuggestions.remove(new Refresh(address, Optional.of(key)));
+            }
+
             identityTracker.removeIdentity(identity, address);
         }
 

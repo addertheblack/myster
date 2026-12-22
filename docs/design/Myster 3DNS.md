@@ -90,6 +90,13 @@ FIND_CLOSEST(targetCid)
 
 Its permanently reserved UDP transaction code is `303`.
 
+[IPv6 peer exchange](../impl_summary/ipv6-peer-exchange.md) uses the same address
+selection as Top Ten. The pool walks past unverified, down or inaccessible addresses
+before counting neighbors. Each candidate carries one address. Prefer the requester's
+family when both are eligible. The client validates the entire reply using a numeric
+IP and separate port, then removes unsupported addresses before adding candidates to
+the lookup frontier. An unsupported exact result leaves usable neighbors available.
+
 The request carries schema version `1`, a fixed 16-byte target CID, and an optional per-side limit. The limit defaults to two and is clamped to four. The response returns exact, left, and right groups of public-key/address candidates that are closest to the requested target. The public key is sent as encoded X.509 bytes; the recipient derives the candidate CID locally from that public key.
 
 Represented in JSON form (as a MessagePak structure), the response looks like:
@@ -108,9 +115,7 @@ Represented in JSON form (as a MessagePak structure), the response looks like:
 
 The exact group contains zero or one candidate. Left and right each contain at most the clamped per-side limit. Responses are bounded to 16 KiB, addresses must be literal IP values with ports in `1..65535`, and malformed candidate groups reject the response. Candidate CIDs are intentionally absent from the wire format.
 
-The [IPv6 design](ipv6.md#peer-exchange) keeps one endpoint per candidate. When both families
-are available, return the family used for the request. Otherwise return the sole available
-family. The receiving client skips unsupported routes and learns alternates through server stats.
+A client learns additional addresses for a server through [server stats](ipv6.md#peer-exchange).
 
 Returning multiple results is preferred over returning a single closest node. This improves robustness in the presence of node failure, stale information, or malicious responses. If one candidate fails, the caller can immediately try another without restarting the lookup process.
 

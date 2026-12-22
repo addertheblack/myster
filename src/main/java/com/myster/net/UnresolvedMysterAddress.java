@@ -1,8 +1,10 @@
 package com.myster.net;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Objects;
+import java.util.Optional;
 
 import javax.swing.SwingUtilities;
 
@@ -36,9 +38,17 @@ public final class UnresolvedMysterAddress {
         return port;
     }
 
+    Optional<MysterAddress> literalAddress() {
+        return Optional.ofNullable(literal).map(ip -> new MysterAddress(ip, port));
+    }
+
     /** True for either family's wildcard literal, which cannot identify a peer. */
     public boolean isWildcard() {
         return literal != null && literal.isAnyLocalAddress();
+    }
+
+    boolean isLinkLocalIpv6() {
+        return literal instanceof Inet6Address && literal.isLinkLocalAddress();
     }
 
     /**

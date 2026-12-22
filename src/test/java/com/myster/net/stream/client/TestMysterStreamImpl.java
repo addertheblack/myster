@@ -20,9 +20,9 @@ import org.mockito.MockedStatic;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
 import com.myster.net.MysterSocket;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.stream.client.msdownload.MSDownloadLocalQueue;
-import com.myster.net.stream.server.ServerStats;
 
 class TestMysterStreamImpl {
     private final MysterAddress address = new MysterAddress(InetAddress.getLoopbackAddress());
@@ -48,7 +48,10 @@ class TestMysterStreamImpl {
 
     private MessagePak stats(PublicKey publicKey) {
         MessagePak stats = MessagePak.newEmpty();
-        stats.putByteArray(ServerStats.IDENTITY, publicKey.getEncoded());
+        stats.putByteArray(ServerStatsCard.IDENTITY, publicKey.getEncoded());
+        stats.putInt(ServerStatsCard.PORT, 6669);
+        stats.putString("/Destination", "127.0.0.1:53001");
+        stats.putStringArray("/publicAddresses");
         return stats;
     }
 
@@ -134,7 +137,7 @@ class TestMysterStreamImpl {
 
         MessagePak response = stream(Optional.empty()).getServerStats(statsSocket);
 
-        assertArrayEquals(key.getEncoded(), response.getByteArray(ServerStats.IDENTITY).orElseThrow());
+        assertArrayEquals(key.getEncoded(), response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
         verify(statsSocket, never()).setSoTimeout(anyInt());
     }
 

@@ -12,7 +12,7 @@ import com.myster.net.MysterAddress;
 class TestIPQueue {
     @Test
     void skipsWildcardsAndDeduplicatesEquivalentSpellingsThroughoutTheCrawl() throws Exception {
-        var queue = new IPQueue();
+        var queue = new IPQueue(new com.myster.net.PeerAddressPolicy(true, true));
         for (String input : List.of("::", "0.0.0.0", "[::ffff:0.0.0.0]:7000",
                                    "[2001:DB8:0:0:0:0:0:1]:6669", "[2001:db8::1]:7000")) {
             queue.addIP(MysterAddress.createMysterAddress(input));

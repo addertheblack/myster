@@ -79,13 +79,13 @@ import com.myster.net.server.BannersManager.BannersPreferences;
 import com.myster.net.server.ServerFacade;
 import com.myster.net.server.ServerPreferences;
 import com.myster.net.server.ServerUtils;
-import com.myster.net.server.datagram.BidirectionalServerStatsDatagramServer;
+import com.myster.net.PeerAddressPolicy;
 import com.myster.net.server.datagram.FileStatsDatagramServer;
 import com.myster.net.server.datagram.FindClosestDatagramServer;
 import com.myster.net.server.datagram.PingTransport;
 import com.myster.net.server.datagram.SearchDatagramServer;
 import com.myster.net.server.datagram.SearchHashDatagramServer;
-import com.myster.net.server.datagram.ServerStatsDatagramServer;
+import com.myster.net.PublicAddressObservations;
 import com.myster.net.server.datagram.TopTenDatagramServer;
 import com.myster.net.server.datagram.TypeDatagramServer;
 import com.myster.net.stream.client.MysterSocketFactory;
@@ -278,7 +278,14 @@ public class Myster {
         MSDownloadLocalQueue downloadQueue =
                 new MSDownloadLocalQueue(Preferences.userRoot().node("Downloads"));
         
-        MysterStream stream = new MysterStreamImpl(downloadQueue, serverLookup::getCached);
+        var observations = new PublicAddressObservations();
+        PeerAddressPolicy.system().refresh();
+        var interfaces = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name("Myster network interfaces").factory());
+        interfaces.scheduleWithFixedDelay(() -> checkUpnpMapping(observations), 5, 5,
+                                          java.util.concurrent.TimeUnit.MINUTES);
+        MysterGlobals.addShutdownListener(interfaces::shutdownNow);
+        MysterStream stream = new MysterStreamImpl(downloadQueue, serverLookup::getCached, observations);
         MysterDatagram datagram = new MysterDatagramImpl(
                 transactionManager,
                 new UDPPingClient(datagramManager),
@@ -287,12 +294,20 @@ public class Myster {
                 serverPreferences::getDescription,
                 serverPreferences::getServerPort,
                 identity,
-                fileManager); // AddressLookup - placeholder for now
+                fileManager,
+                observations,
+                accessListManager);
 
         INSTRUMENTATION.info("-------->> Init IPListManager "
                 + (System.currentTimeMillis() - startTime));
         MysterServerPoolImpl pool =
                 new MysterServerPoolImpl(Preferences.userRoot(), stream, datagram);
+        interfaces.scheduleWithFixedDelay(() -> {
+            if (PeerAddressPolicy.system().refresh()) {
+                observations.reset();
+                pool.networkChanged();
+            }
+        }, 30, 30, java.util.concurrent.TimeUnit.SECONDS);
         ServerCid localCid = ServerCid.fromPublicKey(mainIdentity.getPublic());
         Tracker tracker = new Tracker(pool,
                                       Preferences.userRoot().node("Tracker.IpListManager"),
@@ -378,7 +393,8 @@ public class Myster {
                                                      identity,
                                                      fileManager,
                                                      accessListManager,
-                                                     serverDispatcher);
+                                                     serverDispatcher,
+                                                     observations);
         INSTRUMENTATION.info("-------->> ServerFacade created " + (System.currentTimeMillis() - startTime));
         
         INSTRUMENTATION.info("-------->> Adding server connection settings " + (System.currentTimeMillis() - startTime));
@@ -525,7 +541,8 @@ public class Myster {
                     // Change server port
                     serverFacade.changePort(oldPort, newPort);
 
-                    updateUpnpPortMappings(oldPort, newPort);
+                    observations.reset();
+                    updateUpnpPortMappings(oldPort, newPort, observations);
                 });
                 preferencesGui.addPanel(serverPrefsPane);
                 
@@ -625,7 +642,7 @@ public class Myster {
         // ugh
         printoutAllNetworkInterfaces();
         printoutAllIpAddresses();
-        updateUpnpPortMappings(0, serverPreferences.getServerPort());
+        updateUpnpPortMappings(0, serverPreferences.getServerPort(), observations);
 
         ServerUtils.massPing(protocol, tracker);
     } // Utils, globals etc.. //These variables are System wide variables //
@@ -638,6 +655,11 @@ public class Myster {
      * @param newPort server port to map
      */
     static void updateUpnpPortMappings(int oldPort, int newPort) {
+        updateUpnpPortMappings(oldPort, newPort, new PublicAddressObservations());
+    }
+
+    static void updateUpnpPortMappings(int oldPort, int newPort, PublicAddressObservations observations) {
+        long version = observations.generation();
         boolean available = UPnP.isUPnPAvailable();
         String externalIp = UPnP.getExternalIP();
         log.info("UPnP available: " + available);
@@ -683,13 +705,37 @@ public class Myster {
             log.info("UPnP TCP/UDP port mapping disabled: NAT of a NAT - not public address.");
             return;
         }
-        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isMulticastAddress()) {
+        MysterAddress candidate = new MysterAddress(address, newPort);
+        if (!PeerAddressPolicy.isPublic(candidate)) {
             log.info("UPnP TCP/UDP port mapping disabled: external IP is not public address.");
             return;
         }
 
-        log.info("External TCP/IP port enabled: " + UPnP.openPortTCP(newPort));
-        log.info("External UDP/IP port enabled: " + UPnP.openPortUDP(newPort));
+        boolean tcp = UPnP.openPortTCP(newPort);
+        boolean udp = UPnP.openPortUDP(newPort);
+        log.info("External TCP/IP port enabled: " + tcp);
+        log.info("External UDP/IP port enabled: " + udp);
+        if (tcp && udp) {
+            observations.mapped(version, candidate);
+        }
+    }
+
+    /** Refresh only a previously established mapping. Never advertise a changed gateway without confirmation. */
+    static void checkUpnpMapping(PublicAddressObservations observations) {
+        long version = observations.generation();
+        observations.mapping().ifPresent(address -> {
+            try {
+                int port = address.getPort();
+                if (UPnP.isUPnPAvailable() && address.getIP().equals(UPnP.getExternalIP())
+                        && UPnP.isMappedTCP(port) && UPnP.isMappedUDP(port)) {
+                    observations.mapped(version, address);
+                    return;
+                }
+            } catch (RuntimeException failure) {
+                log.fine("Could not verify UPnP mapping: " + failure);
+            }
+            observations.mappingLost(version);
+        });
     }
 
     /** Package protected for unit tests of buffered native/CLI resource delivery. */
@@ -823,12 +869,7 @@ public class Myster {
         serverFacade.addConnectionSection(new com.myster.net.stream.server.RequestDirThread(accessListManager));
         serverFacade.addConnectionSection(new com.myster.net.stream.server.FileTypeLister(accessListManager));
         serverFacade.addConnectionSection(new com.myster.net.stream.server.RequestSearchThread(accessListManager));
-        serverFacade
-                .addConnectionSection(new com.myster.net.stream.server.ServerStats(preferences::getIdentityName,
-                                                                               preferences::getDescription,
-                                                                               preferences::getServerPort,
-                                                                               identity,
-                                                                               accessListManager));
+        serverFacade.addServerStats();
         serverFacade.addConnectionSection(new com.myster.net.stream.server.FileStatsStreamServer(accessListManager));
         serverFacade.addConnectionSection(new ThumbnailStreamServer(accessListManager, Thumbnails::summonThumbnail));
         serverFacade.addConnectionSection(new com.myster.net.stream.server.FileStatsBatchStreamServer(accessListManager));
@@ -843,22 +884,9 @@ public class Myster {
                                                t -> t.addTransport(new PingTransport(tracker)));
 
         serverFacade
-                .addDatagramTransactions(new TopTenDatagramServer(tracker),
+                .addDatagramTransactions(new TopTenDatagramServer(tracker, accessListManager),
                                          new TypeDatagramServer(fileManager, accessListManager),
                                          new SearchDatagramServer(fileManager, accessListManager),
-                                         new ServerStatsDatagramServer(preferences::getIdentityName,
-                                                                       preferences::getDescription,
-                                                                       preferences::getServerPort,
-                                                                       identity,
-                                                                       fileManager,
-                                                                       accessListManager),
-                                         new BidirectionalServerStatsDatagramServer(preferences::getIdentityName,
-                                                                                    preferences::getDescription,
-                                                                                    preferences::getServerPort,
-                                                                                    identity,
-                                                                                    fileManager,
-                                                                                    pool,
-                                                                                    accessListManager),
                                          new FindClosestDatagramServer(pool),
                                          new FileStatsDatagramServer(fileManager, accessListManager),
                                          new SearchHashDatagramServer(fileManager, accessListManager));

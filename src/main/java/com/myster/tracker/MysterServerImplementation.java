@@ -27,9 +27,8 @@ import com.myster.mml.MMLException;
 import com.myster.mml.MessagePak;
 import com.myster.mml.RobustMML;
 import com.myster.net.MysterAddress;
-import com.myster.net.MysterAddressStringParser;
 import com.myster.net.ServerDescriptionUtils;
-import com.myster.net.stream.server.ServerStats;
+import com.myster.net.ServerStatsCard;
 import com.myster.type.MysterType;
 
 /**
@@ -146,23 +145,23 @@ class MysterServerImplementation {
         identityProvider.addIdentity(identity, address);
         
         server.timeOfLastUpdate = System.currentTimeMillis();
-        String temp = serverStats.getString(ServerStats.SPEED).orElse("1");
+        String temp = serverStats.getString(ServerStatsCard.SPEED).orElse("1");
         server.speed = Double.valueOf(temp).doubleValue();
 
-        server.serverName = serverStats.getString(ServerStats.SERVER_NAME).orElse(null);
+        server.serverName = serverStats.getString(ServerStatsCard.SERVER_NAME).orElse(null);
         server.serverDescription = ServerDescriptionUtils.truncate(
-                serverStats.getString(ServerStats.SERVER_DESCRIPTION).orElse(""));
+                serverStats.getString(ServerStatsCard.SERVER_DESCRIPTION).orElse(""));
 
-        server.uptime = serverStats.getLong(ServerStats.UPTIME).orElse(-1L);
+        server.uptime = serverStats.getLong(ServerStatsCard.UPTIME).orElse(-1L);
 
         NumOfFiles table = new NumOfFiles();
-        List<String> dirList = serverStats.list(ServerStats.NUMBER_OF_FILES);
+        List<String> dirList = serverStats.list(ServerStatsCard.NUMBER_OF_FILES);
 
         try {
             if (dirList != null) {
                 for (int i = 0; i < dirList.size(); i++) {
                     Optional<Integer> s_temp =
-                            serverStats.getInt(ServerStats.NUMBER_OF_FILES  + dirList.get(i));
+                            serverStats.getInt(ServerStatsCard.NUMBER_OF_FILES  + dirList.get(i));
                     if (s_temp.isEmpty())
                         continue; // <- weird err.
 
@@ -188,9 +187,7 @@ class MysterServerImplementation {
     }
 
     private static int extractPort(MessagePak serverStats) {
-        return serverStats.getInt(ServerStats.PORT)
-                .filter(MysterAddressStringParser::isPortValid)
-                .orElse(MysterGlobals.DEFAULT_SERVER_PORT);
+        return ServerStatsCard.advertisedPort(serverStats).orElse(MysterGlobals.DEFAULT_SERVER_PORT);
     }
 
     /** Restores usable peers independently. A bad token must not hide valid siblings. */

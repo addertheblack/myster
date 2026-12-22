@@ -201,6 +201,16 @@ class TestThreeDnsServerList {
         }
 
         @Override
+        public Optional<MysterAddress> selectDiscoveryAddress(MysterIdentity identity, MysterAddress requester) {
+            throw new AssertionError("Local lookup does not publish referrals");
+        }
+
+        @Override
+        public ThreeDnsAddressCandidateSet findClosestForDiscovery(ServerCid target, int limit, MysterAddress requester) {
+            throw new AssertionError("Local lookup does not publish referrals");
+        }
+
+        @Override
         public IdentityNeighborSet findClosestByCid(ServerCid target, int perSideLimit) {
             int limit = perSideLimit <= 0 ? ThreeDnsServerList.DEFAULT_PER_SIDE_LIMIT : perSideLimit;
             List<PublicKeyIdentity> usable = byIdentity.values().stream()

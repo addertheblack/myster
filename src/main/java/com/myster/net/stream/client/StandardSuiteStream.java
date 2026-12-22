@@ -14,6 +14,9 @@ import com.myster.mml.MessagePak;
 import com.myster.net.DisconnectException;
 import com.myster.net.MysterAddress;
 import com.myster.net.MysterSocket;
+import com.myster.net.ServerStatsCard;
+import com.myster.net.PublicAddressObservations;
+import com.myster.cid.ServerCid;
 import com.myster.net.stream.StreamConstants;
 import com.myster.net.stream.ThumbnailProtocolUtils;
 import com.myster.net.stream.client.msdownload.DownloadInitiator;
@@ -82,13 +85,23 @@ public class StandardSuiteStream {
     }
 
     
-    public static MessagePak getServerStats(MysterSocket socket) throws IOException {
+    public static MessagePak getServerStats(MysterSocket socket, PublicAddressObservations observations)
+            throws IOException {
+        long generation = observations.generation();
         socket.out.writeInt(StreamConstants.SERVER_STATS_SECTION_NUMBER);
         socket.out.flush();
 
         checkProtocol(socket.in);
 
-        return socket.in.readMessagePack();
+        var stats = socket.in.readMessagePack();
+        var card = ServerStatsCard.decode(stats, false);
+        var key = socket.getAuthenticatedPeerKey();
+        if (key.isPresent() && stats.getByteArray(ServerStatsCard.IDENTITY)
+                .filter(bytes -> java.util.Arrays.equals(bytes, key.get().getEncoded())).isPresent()) {
+            observations.record(generation, card.destination(), PublicAddressObservations.Direction.REPLY,
+                    ServerCid.fromPublicKey(key.get()), socket.getInetAddress());
+        }
+        return stats;
     }
 
     /**

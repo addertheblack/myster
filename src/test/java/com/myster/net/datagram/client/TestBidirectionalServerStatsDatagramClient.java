@@ -25,16 +25,18 @@ import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.datagram.DataPacket;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.DatagramEncryptUtil;
 import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.client.MysterDataOutputStream;
-import com.myster.net.stream.server.ServerStats;
 import com.myster.transaction.Transaction;
 import com.myster.transaction.TransactionManager;
 import com.myster.type.MysterType;
+import org.mockito.Mockito;
 
 class TestBidirectionalServerStatsDatagramClient {
     private static KeyPair keyPair;
@@ -54,12 +56,12 @@ class TestBidirectionalServerStatsDatagramClient {
 
         assertEquals(DatagramConstants.BIDIRECTIONAL_SERVER_STATS_TRANSACTION_CODE,
                      client.getCode());
-        assertEquals(7001, card.getInt(ServerStats.PORT).orElseThrow());
-        assertEquals("client", card.getString(ServerStats.SERVER_NAME).orElseThrow());
-        assertEquals("Client description", card.getString(ServerStats.SERVER_DESCRIPTION).orElseThrow());
+        assertEquals(7001, card.getInt(ServerStatsCard.PORT).orElseThrow());
+        assertEquals("client", card.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        assertEquals("Client description", card.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
         assertArrayEquals(keyPair.getPublic().getEncoded(),
-                          card.getByteArray(ServerStats.IDENTITY).orElseThrow());
-        assertTrue(card.getString(ServerStats.MYSTER_VERSION).isPresent());
+                          card.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
+        assertTrue(card.getString(ServerStatsCard.MYSTER_VERSION).isPresent());
     }
 
     @Test
@@ -67,13 +69,15 @@ class TestBidirectionalServerStatsDatagramClient {
         Identity identity = mock(Identity.class);
         String description = "🙂".repeat(256);
 
-        MessagePak full = ServerStats.getServerStatsMessagePack(
-                "client", description, 7001, identity, initializedFileManager());
-        MessagePak minimal = ServerStats.getMinimalServerStatsMessagePack(
-                "client", description, 7001, identity);
+        var server = new ServerStatsCard.LocalServer("client", description, 7001, identity,
+                                                      _ -> Optional.empty(), new PublicAddressObservations());
+        var target = MysterAddress.createMysterAddress("127.0.0.1:7002");
+        MessagePak full = ServerStatsCard.getServerStatsMessagePack(server, target, initializedFileManager(),
+                                                                    Optional.empty());
+        MessagePak minimal = ServerStatsCard.getMinimalServerStatsMessagePack(server, target);
 
-        assertEquals("🙂".repeat(255), full.getString(ServerStats.SERVER_DESCRIPTION).orElseThrow());
-        assertEquals("🙂".repeat(255), minimal.getString(ServerStats.SERVER_DESCRIPTION).orElseThrow());
+        assertEquals("🙂".repeat(255), full.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
+        assertEquals("🙂".repeat(255), minimal.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
     }
 
     @Test
@@ -104,15 +108,14 @@ class TestBidirectionalServerStatsDatagramClient {
         MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1:7002");
         when(lookup.getCached(address)).thenReturn(Optional.empty());
         TransactionManager transactionManager = mock(TransactionManager.class);
-        MysterDatagramImpl datagram = new MysterDatagramImpl(
-                transactionManager,
-                mock(UDPPingClient.class),
-                lookup,
-                () -> "client",
-                () -> "Client description",
-                () -> 7001,
-                mock(Identity.class),
-                fileManager);
+        MysterDatagramImpl datagram = new MysterDatagramImpl(transactionManager,
+                                                             Mockito.mock(UDPPingClient.class),
+                                                             lookup,
+                                                             () -> "client",
+                                                             () -> "Client description",
+                                                             () -> 7001,
+                                                             Mockito.mock(Identity.class),
+                                                             fileManager, new PublicAddressObservations(), _ -> Optional.empty());
 
         assertThrows(IllegalStateException.class,
                 () -> datagram.getBidirectionalServerStats(new ParamBuilder(address)));
@@ -141,15 +144,14 @@ class TestBidirectionalServerStatsDatagramClient {
                 });
         Identity identity = mock(Identity.class);
         when(identity.getMainIdentity()).thenReturn(Optional.of(keyPair));
-        MysterDatagramImpl datagram = new MysterDatagramImpl(
-                transactionManager,
-                mock(UDPPingClient.class),
-                lookup,
-                () -> "client",
-                () -> "Client description",
-                () -> 7001,
-                identity,
-                fileManager);
+        MysterDatagramImpl datagram = new MysterDatagramImpl(transactionManager,
+                                                             Mockito.mock(UDPPingClient.class),
+                                                             lookup,
+                                                             () -> "client",
+                                                             () -> "Client description",
+                                                             () -> 7001,
+                                                             identity,
+                                                             fileManager, new PublicAddressObservations(), _ -> Optional.empty());
 
         datagram.getBidirectionalServerStats(new ParamBuilder(address));
         assertEquals(DatagramConstants.SERVER_STATS_TRANSACTION_CODE, transactionCode.get());
@@ -185,15 +187,14 @@ class TestBidirectionalServerStatsDatagramClient {
                     return 1;
                 });
         MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1:7002");
-        MysterDatagramImpl datagram = new MysterDatagramImpl(
-                transactionManager,
-                mock(UDPPingClient.class),
-                mock(PublicKeyLookup.class),
-                () -> "client",
-                () -> "Client description",
-                () -> 7001,
-                null,
-                fileManager);
+        MysterDatagramImpl datagram = new MysterDatagramImpl(transactionManager,
+                                                             Mockito.mock(UDPPingClient.class),
+                                                             Mockito.mock(PublicKeyLookup.class),
+                                                             () -> "client",
+                                                             () -> "Client description",
+                                                             () -> 7001,
+                                                             null,
+                                                             fileManager, new PublicAddressObservations(), _ -> Optional.empty());
 
         datagram.getBidirectionalServerStats(new ParamBuilder(address)
                 .withExpectedServerPublicKey(serverKeyPair.getPublic()));
@@ -211,15 +212,17 @@ class TestBidirectionalServerStatsDatagramClient {
     void responseParserReturnsRemoteStatsAndRejectsMalformedData() throws Exception {
         BidirectionalServerStatsDatagramClient client = newClient(initializedFileManager());
         MessagePak response = MessagePak.newEmpty();
-        response.putString(ServerStats.SERVER_NAME, "remote");
-        response.putInt(ServerStats.PORT, 7002);
+        response.putString(ServerStatsCard.SERVER_NAME, "remote");
+        response.putInt(ServerStatsCard.PORT, 7002);
+        response.putString("/Destination", "127.0.0.1:53124");
+        response.putStringArray("/publicAddresses");
         Transaction transaction = mock(Transaction.class);
         when(transaction.getData()).thenReturn(encode(response));
 
         MessagePak parsed = client.getObjectFromTransaction(transaction);
 
-        assertEquals("remote", parsed.getString(ServerStats.SERVER_NAME).orElseThrow());
-        assertEquals(7002, parsed.getInt(ServerStats.PORT).orElseThrow());
+        assertEquals("remote", parsed.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        assertEquals(7002, parsed.getInt(ServerStatsCard.PORT).orElseThrow());
 
         when(transaction.getData()).thenReturn(new byte[] { 0, 0, 0, 10, 1 });
         assertThrows(java.io.IOException.class,
@@ -230,8 +233,10 @@ class TestBidirectionalServerStatsDatagramClient {
             FileTypeListManager fileManager) {
         Identity identity = mock(Identity.class);
         when(identity.getMainIdentity()).thenReturn(Optional.of(keyPair));
-        return new BidirectionalServerStatsDatagramClient(
-                "client", "Client description", 7001, identity, fileManager);
+        var server = new ServerStatsCard.LocalServer("client", "Client description", 7001, identity,
+                                                      _ -> Optional.empty(), new PublicAddressObservations());
+        return new BidirectionalServerStatsDatagramClient(server, fileManager,
+                new MysterAddress(java.net.InetAddress.ofLiteral("127.0.0.1"), 7002), Optional.empty());
     }
 
     private static FileTypeListManager initializedFileManager() {

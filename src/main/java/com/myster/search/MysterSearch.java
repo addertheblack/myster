@@ -27,6 +27,7 @@ import com.general.thread.PromiseFuture;
 import com.general.thread.PromiseFutures;
 import com.general.util.Util;
 import com.myster.net.MysterAddress;
+import com.myster.net.PeerAddressPolicy;
 import com.myster.net.MysterClientSocketPool;
 import com.myster.net.MysterSocket;
 import com.myster.net.client.MysterProtocol;
@@ -106,14 +107,29 @@ public class MysterSearch {
     private final HashCrawlerManager hashManager;
     private final MysterFrameContext context;
 
-    public MysterSearch(MysterProtocol protocol, 
+    private final PeerAddressPolicy policy;
+
+    public MysterSearch(MysterProtocol protocol,
                         HashCrawlerManager hashManager,
-                        MysterFrameContext context, 
+                        MysterFrameContext context,
                         Tracker tracker,
                         SearchResultListener listener,
                         Sayable msg,
                         MysterType type,
                         String searchString) {
+        this(protocol, hashManager, context, tracker, listener, msg, type, searchString, PeerAddressPolicy.system());
+    }
+
+    MysterSearch(MysterProtocol protocol,
+                 HashCrawlerManager hashManager,
+                 MysterFrameContext context,
+                 Tracker tracker,
+                 SearchResultListener listener,
+                 Sayable msg,
+                 MysterType type,
+                 String searchString,
+                 PeerAddressPolicy policy) {
+        this.policy = policy;
         this.protocol = protocol;
         this.hashManager = hashManager;
         this.context = context;
@@ -376,15 +392,19 @@ public class MysterSearch {
     private IPQueue createPrimedIpQueue() {
         MysterServer[] iparray = tracker.getTop(type, 50);
 
-        IPQueue queue = new IPQueue();
+        IPQueue queue = new IPQueue(policy);
 
-        int i = 0;
-
-        for (i = 0; (i < iparray.length) && (iparray[i] != null); i++) {
-            iparray[i].getBestAddress().ifPresent(queue::addIP);
+        int ranked = 0;
+        if (iparray != null) {
+            for (var server : iparray) {
+                if (server != null) {
+                    server.getBestAddress().ifPresent(queue::addIP);
+                    ranked++;
+                }
+            }
         }
 
-        if (i <= 4) {
+        if (ranked <= 4) {
             String[] lastResort = Tracker.getOnRamps();
 
             for (int j = 0; j < lastResort.length; j++) {
@@ -580,8 +600,9 @@ public class MysterSearch {
 
         public void handleResult(List<MysterAddress> addresses) {
             for (MysterAddress address : addresses) {
-                ipQueue.addIP(address);
-                tracker.addIp(address);
+                if (ipQueue.addIP(address)) {
+                    tracker.addIp(address);
+                }
             }
 
             processNewAddresses(ipQueue);

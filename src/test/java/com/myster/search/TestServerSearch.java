@@ -68,7 +68,7 @@ class TestServerSearch {
     private PromiseFuture<Void> search(String query, String... onramps) {
         try (var statics = mockStatic(Tracker.class)) {
             statics.when(Tracker::getOnRamps).thenReturn(onramps);
-            return new ServerSearch(protocol, tracker, source).search(type, query, batch -> {
+            return new ServerSearch(protocol, tracker, source, new com.myster.net.PeerAddressPolicy(true, true)).search(type, query, batch -> {
                 assertTrue(SwingUtilities.isEventDispatchThread());
                 batchSizes.add(batch.size());
                 results.addAll(batch);
@@ -274,7 +274,7 @@ class TestServerSearch {
         PromiseFuture<Void> future;
         try (var statics = mockStatic(Tracker.class)) {
             statics.when(Tracker::getOnRamps).thenReturn(new String[0]);
-            future = new ServerSearch(protocol, tracker, source).search(type, "needle", results::addAll,
+            future = new ServerSearch(protocol, tracker, source, new com.myster.net.PeerAddressPolicy(true, true)).search(type, "needle", results::addAll,
                     message -> {
                         if (message.equals("Checked 1 servers...")) {
                             progress.countDown();

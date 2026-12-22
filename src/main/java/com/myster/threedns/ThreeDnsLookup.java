@@ -16,6 +16,7 @@ import com.general.thread.Invoker;
 import com.general.thread.PromiseFuture;
 import com.myster.cid.ServerCid;
 import com.myster.net.client.DnsLookupProtocol;
+import com.myster.net.PeerAddressPolicy;
 import com.myster.net.client.MysterDatagram;
 import com.myster.tracker.Tracker;
 import com.myster.threedns.ThreeDnsLookupDiagnostics.Outcome;
@@ -45,35 +46,23 @@ public final class ThreeDnsLookup implements DnsLookupProtocol {
     private final Limits limits;
     private final DeadlineScheduler deadlineScheduler;
     private final Invoker lookupInvoker;
-
-    public ThreeDnsLookup(Tracker tracker, ThreeDnsPeerClient peerClient) {
-        this(Objects.requireNonNull(tracker, "tracker")::getThreeDnsCandidatesForTarget,
-             Objects.requireNonNull(peerClient, "peerClient")::findClosest,
-             DEFAULT_LIMITS,
-             DefaultDeadlineScheduler.INSTANCE,
-             LOOKUP_INVOKER);
-    }
+    private final PeerAddressPolicy policy;
 
     /**
      * Creates a production lookup over the datagram protocol facade. Per-peer expected-key proof
      * remains an internal part of the 3DNS traversal rather than application bootstrap wiring.
      */
     public ThreeDnsLookup(Tracker tracker, MysterDatagram datagram) {
-        this(tracker, new ThreeDnsPeerClient(Objects.requireNonNull(datagram, "datagram")));
+        this(Objects.requireNonNull(tracker, "tracker")::getThreeDnsCandidatesForTarget,
+                     Objects.requireNonNull(new ThreeDnsPeerClient(Objects.requireNonNull(datagram, "datagram")), "peerClient")::findClosest,
+                     DEFAULT_LIMITS,
+                     DefaultDeadlineScheduler.INSTANCE,
+                     LOOKUP_INVOKER, PeerAddressPolicy.system());
     }
 
-    ThreeDnsLookup(ThreeDnsSeedProvider seedProvider,
-                   PeerQuery peerQuery,
-                   Limits limits,
-                   DeadlineScheduler deadlineScheduler) {
-        this(seedProvider, peerQuery, limits, deadlineScheduler, LOOKUP_INVOKER);
-    }
-
-    ThreeDnsLookup(ThreeDnsSeedProvider seedProvider,
-                   PeerQuery peerQuery,
-                   Limits limits,
-                   DeadlineScheduler deadlineScheduler,
-                   Invoker lookupInvoker) {
+    ThreeDnsLookup(ThreeDnsSeedProvider seedProvider, PeerQuery peerQuery, Limits limits,
+                   DeadlineScheduler deadlineScheduler, Invoker lookupInvoker, PeerAddressPolicy policy) {
+        this.policy = policy;
         this.seedProvider = Objects.requireNonNull(seedProvider, "seedProvider");
         this.peerQuery = Objects.requireNonNull(peerQuery, "peerQuery");
         this.limits = Objects.requireNonNull(limits, "limits");
@@ -163,8 +152,9 @@ public final class ThreeDnsLookup implements DnsLookupProtocol {
 
         private void start() {
             taskTracker.setDoneListener(_ -> tasksDrained());
-            seeds = seedProvider.candidatesFor(target, limits.perSideLimit());
-            frontier.addAll(Objects.requireNonNull(seeds, "seed provider result"));
+            seeds = Objects.requireNonNull(seedProvider.candidatesFor(target, limits.perSideLimit()),
+                                          "seed provider result");
+            seeds.forEach(frontier::add);
             if (frontier.queuedCount() == 0) {
                 finishResult(ThreeDnsLookupResult.exhausted(target, Optional.empty()));
                 return;
@@ -182,6 +172,7 @@ public final class ThreeDnsLookup implements DnsLookupProtocol {
             frontier.markVerified(candidate);
             attempts.put(candidate, new QueryAttempt(candidate, Outcome.VERIFIED, Optional.empty()));
             VerifiedThreeDnsPeer responder = result.responder();
+
             if (responder.cid().equals(target)) {
                 finishResult(ThreeDnsLookupResult.exact(target, responder));
                 return;
@@ -191,7 +182,12 @@ public final class ThreeDnsLookup implements DnsLookupProtocol {
                     || target.comparePredecessorDistance(responder.cid(), closestVerified.cid()) < 0) {
                 closestVerified = responder;
             }
-            frontier.addAll(result.candidates());
+
+            result.candidates().forEach(hint -> {
+                if (policy.supports(hint.address())) {
+                    frontier.add(hint);
+                }
+            });
         }
 
         private void queryFailed(ThreeDnsAddressCandidate candidate, Throwable failure) {

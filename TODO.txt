@@ -122,7 +122,25 @@
 - Fix invitation link for public custom types
 - Check to make sure the array of last resort is used if there's no good public ips available.
 - refactgor icon drawing code out of MCListTree - it should be a std add on not hard coded into the list tree.
-- MysterAddress will eventually represent hostname:port, IP:port, server CID or public key. Callers pass the target through to the protocol; target resolution and peer verification must not be implemented in search or renderer code.
+- Add DNS hostname support to peer discovery and the tracker, possibly after IPv6.
+    - Allow IPv4, IPv6 and hostnames with the usual optional port in /publicAddresses
+      and TCP/UDP Top Ten. Allow hostnames in 3DNS candidates too. Parse without
+      DNS using UnresolvedMysterAddress. Replace the 64-character limit on public
+      addresses with a bound that accommodates hostnames and ports. Keep /Destination
+      numeric because it records the actual address contacted.
+    - Let operators advertise a dynamic DNS name in stats so peers that first connect
+      by IP can learn it. Consider a separate /Hostname for the preferred name.
+      Allow names in /publicAddresses either way.
+    - Save names alongside resolved addresses under the same server CID. Resolve A
+      and AAAA records on a worker during a ping or stats refresh. Filter each result
+      for family support and public visibility. Verify new addresses against the
+      expected CID before sharing them. Test DNS changes and restart.
+    - Prefer a live hostname in Top Ten and 3DNS when a current answer is up and
+      verified for the requester's family. Otherwise use the existing address selection.
+    - Keep MysterAddress as a resolved IP and port for now. Revisit the names
+      MysterAddress and ResolvedMysterAddress once hostname support is in place.
+- Let callers pass a hostname:port, IP:port, server CID or public key to the protocol.
+  Keep resolution and peer verification out of search and renderer code.
 
 - Important things to do to get private types working
     - Implement type file that allows someone to import a type into myster.

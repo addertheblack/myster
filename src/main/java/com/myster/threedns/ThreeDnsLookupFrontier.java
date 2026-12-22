@@ -41,13 +41,6 @@ final class ThreeDnsLookupFrontier {
         queued = new PriorityQueue<>(this::compareCandidates);
     }
 
-    void addAll(ThreeDnsAddressCandidateSet candidates) {
-        Objects.requireNonNull(candidates, "candidates");
-        candidates.exact().ifPresent(this::add);
-        candidates.left().forEach(this::add);
-        candidates.right().forEach(this::add);
-    }
-
     /**
      * Retains the candidate when it survives deduplication and the queued-entry bound.
      *

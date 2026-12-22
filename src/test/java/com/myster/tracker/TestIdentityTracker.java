@@ -17,10 +17,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import com.general.thread.AsyncContext;
 import com.general.thread.PromiseFuture;
 import com.myster.cid.ServerCid;
 import com.myster.identity.Identity;
 import com.myster.net.MysterAddress;
+import com.myster.net.PeerAddressPolicy;
 import com.myster.net.datagram.client.PingResponse;
 import com.myster.tracker.IdentityTracker.Pinger;
 import org.junit.jupiter.api.Assertions;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.Test;
 
 import static com.myster.cid.ServerCid.fromPublicKey;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class TestIdentityTracker {
     @Nested
@@ -55,9 +59,114 @@ public class TestIdentityTracker {
                         .<PingResponse> newPromiseFuture(c -> c.setResult(new PingResponse(a, 1)))
                         .setInvoker(TrackerUtils.INVOKER);
             };
-            identityTracker = new IdentityTracker(mockPinger, (_) -> {}, (_)->{});
+            identityTracker = new IdentityTracker(mockPinger, (_) -> {}, (_)->{}, new PeerAddressPolicy(true, true));
             testAddress = MysterAddress.createMysterAddress("127.0.0.1");
             testIdentity = new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"));
+        }
+
+        @Test
+        void unsupportedAddressesNeverEnterTheTracker() throws Exception {
+            var tracker = new IdentityTracker(a -> fail("Unexpected ping to " + a), _ -> {}, _ -> {},
+                                              new PeerAddressPolicy(true, false));
+            for (var literal : List.of("2606:4700::1", "0.0.0.0", "224.0.0.1")) {
+                var address = MysterAddress.createMysterAddress(literal);
+                tracker.addIdentity(mysterIdentity, address);
+                assertFalse(tracker.exists(address));
+                assertTrue(tracker.getIdentity(address).isEmpty());
+                assertTrue(tracker.getServerAddressesForAddress(address.getInetAddress()).isEmpty());
+            }
+            assertFalse(tracker.existsMysterIdentity(mysterIdentity));
+            assertEquals(0, tracker.getAddresses(mysterIdentity).length);
+        }
+
+        @Test
+        void losingOneFamilyTakesOnlyItsAddressesDown() throws Exception {
+            var ipv6 = MysterAddress.createMysterAddress("2606:4700::1");
+            var ipv4 = MysterAddress.createMysterAddress("8.8.8.8");
+            var policy = mock(PeerAddressPolicy.class);
+            when(policy.supports(ipv6)).thenReturn(true);
+            when(policy.supports(ipv4)).thenReturn(true);
+            var lastPing = new AtomicReference<PingResponse>();
+            var tracker = new IdentityTracker(mockPinger, lastPing::set, _ -> {}, policy);
+            try {
+                for (var address : List.of(ipv6, ipv4)) {
+                    tracker.addIdentity(mysterIdentity, address);
+                    tracker.waitForPing(address);
+                    assertTrue(tracker.isUp(address));
+                }
+                when(policy.supports(ipv6)).thenReturn(false);
+                tracker.networkChanged();
+                TrackerUtils.INVOKER.waitForThread();
+                assertEquals(ipv6, lastPing.get().address());
+                assertTrue(lastPing.get().isTimeout());
+                assertFalse(tracker.isUp(ipv6));
+                assertEquals(MysterServer.DOWN, tracker.getPing(ipv6));
+                assertTrue(tracker.isUp(ipv4));
+                assertEquals(Optional.of(ipv4), tracker.getBestAddress(mysterIdentity));
+
+                when(policy.supports(ipv4)).thenReturn(false);
+                tracker.networkChanged();
+                assertTrue(tracker.getBestAddress(mysterIdentity).isEmpty());
+                assertEquals(2, tracker.getAddresses(mysterIdentity).length);
+            } finally {
+                tracker.close();
+            }
+        }
+
+        @Test
+        void latePingCannotReviveAnUnavailableAddress() throws Exception {
+            var pending = new AtomicReference<AsyncContext<PingResponse>>();
+            var policy = mock(PeerAddressPolicy.class);
+            when(policy.supports(testAddress)).thenReturn(true);
+            var tracker = new IdentityTracker(a -> PromiseFuture.<PingResponse>newPromiseFuture(pending::set),
+                                              _ -> {}, _ -> {}, policy);
+            try {
+                tracker.addIdentity(testIdentity, testAddress);
+                when(policy.supports(testAddress)).thenReturn(false);
+                tracker.networkChanged();
+                pending.get().setResult(new PingResponse(testAddress, 1));
+                tracker.waitForPing(testAddress);
+                assertFalse(tracker.isUp(testAddress));
+
+                when(policy.supports(testAddress)).thenReturn(true);
+                tracker.networkChanged();
+                assertFalse(tracker.isUp(testAddress));
+                pending.get().setResult(new PingResponse(testAddress, 2));
+                tracker.waitForPing(testAddress);
+                assertTrue(tracker.isUp(testAddress));
+                assertEquals(2, tracker.getPing(testAddress));
+            } finally {
+                tracker.close();
+            }
+        }
+
+        @Test
+        void discoveryRequiresLiveVerifiedAssociationAndPrefersFamily() throws Exception {
+            var first = MysterAddress.createMysterAddress("8.8.8.8");
+            var second = MysterAddress.createMysterAddress("8.8.4.4");
+            var ipv6 = MysterAddress.createMysterAddress("2606:4700::1");
+            var mapped = MysterAddress.createMysterAddress("::ffff:1.1.1.1");
+            for (var address : java.util.List.of(first, second, ipv6)) {
+                identityTracker.addIdentity(mysterIdentity, address);
+                identityTracker.waitForPing(address);
+            }
+            assertTrue(identityTracker.selectDiscoveryAddress(mysterIdentity, first).isEmpty());
+            for (var address : java.util.List.of(first, second, ipv6)) {
+                identityTracker.markVerified(mysterIdentity, address, 1);
+            }
+            assertEquals(first, identityTracker.selectDiscoveryAddress(mysterIdentity, mapped).orElseThrow());
+            assertEquals(ipv6, identityTracker.selectDiscoveryAddress(mysterIdentity, ipv6).orElseThrow());
+            // The online pinger immediately retries down addresses on the tracker invoker.
+            synchronized (identityTracker) {
+                identityTracker.receivedDownNotification(first);
+                assertEquals(second, identityTracker.selectDiscoveryAddress(mysterIdentity, first).orElseThrow());
+                identityTracker.receivedDownNotification(second);
+                assertEquals(ipv6, identityTracker.selectDiscoveryAddress(mysterIdentity, first).orElseThrow());
+                identityTracker.addIdentity(testIdentity, ipv6);
+                assertTrue(identityTracker.selectDiscoveryAddress(mysterIdentity, first).isEmpty());
+            }
+            identityTracker.waitForPing(ipv6);
+            assertTrue(identityTracker.selectDiscoveryAddress(testIdentity, ipv6).isEmpty());
         }
 
         @Test
@@ -214,7 +323,9 @@ public class TestIdentityTracker {
                 latch.countDown();
             };
             
-            IdentityTracker identityTracker = new IdentityTracker(mockPinger, (_) -> {}, deadServerListener);
+            IdentityTracker identityTracker = new IdentityTracker(mockPinger,
+                                                                  (_) -> {},
+                                                                  deadServerListener, new PeerAddressPolicy(true, true));
 
             identityTracker.addIdentity(testIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
             identityTracker.removeIdentity(testIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
@@ -233,7 +344,9 @@ public class TestIdentityTracker {
                 latch.countDown();
             };
 
-            IdentityTracker identityTracker = new IdentityTracker(mockPinger, (_) -> {}, deadServerListener);
+            IdentityTracker identityTracker = new IdentityTracker(mockPinger,
+                                                                  (_) -> {},
+                                                                  deadServerListener, new PeerAddressPolicy(true, true));
 
             identityTracker.addIdentity(testIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
             identityTracker.addIdentity(testIdentity, MysterAddress.createMysterAddress("11.10.10.2"));
@@ -265,7 +378,9 @@ public class TestIdentityTracker {
                 latch.countDown();
             };
 
-            IdentityTracker identityTracker = new IdentityTracker(mockPinger, (_) -> {}, deadServerListener);
+            IdentityTracker identityTracker = new IdentityTracker(mockPinger,
+                                                                  (_) -> {},
+                                                                  deadServerListener, new PeerAddressPolicy(true, true));
 
             MysterAddressIdentity testIdentity2 =
                     new MysterAddressIdentity(MysterAddress.createMysterAddress("11.10.10.2"));
@@ -301,7 +416,7 @@ public class TestIdentityTracker {
             Pinger pinger = (a) -> PromiseFuture
                     .<PingResponse> newPromiseFuture(c -> c.setResult(new PingResponse(a, 1)))
                     .setInvoker(TrackerUtils.INVOKER);
-            identityTracker = new IdentityTracker(pinger, (_) -> {}, (_) -> {});
+            identityTracker = new IdentityTracker(pinger, (_) -> {}, (_) -> {}, new PeerAddressPolicy(true, true));
         }
 
         @Test
@@ -392,7 +507,7 @@ public class TestIdentityTracker {
                         .<PingResponse> newPromiseFuture(c -> c.setResult(new PingResponse(a, -1)))
                         .setInvoker(TrackerUtils.INVOKER);
             };
-            identityTracker = new IdentityTracker(pinger, (_) -> {}, (_)->{});
+            identityTracker = new IdentityTracker(pinger, (_) -> {}, (_)->{}, new PeerAddressPolicy(true, true));
         }
 
         @Test
@@ -485,7 +600,9 @@ public class TestIdentityTracker {
             Consumer<PingResponse> pingListener = (_) -> {
             };
 
-            IdentityTracker identityTracker = new IdentityTracker(pinger, pingListener, (_)->{});     
+            IdentityTracker identityTracker = new IdentityTracker(pinger,
+                                                                  pingListener,
+                                                                  (_)->{}, new PeerAddressPolicy(true, true));
             
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("10.10.10.1"));
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("10.10.10.2"));
@@ -523,7 +640,9 @@ public class TestIdentityTracker {
             Consumer<PingResponse> pingListener = (_) -> {
             };
 
-            IdentityTracker identityTracker = new IdentityTracker(pinger, pingListener, (_)->{});     
+            IdentityTracker identityTracker = new IdentityTracker(pinger,
+                                                                  pingListener,
+                                                                  (_)->{}, new PeerAddressPolicy(true, true));
             
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("10.10.10.2"));
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("10.10.10.3"));
@@ -588,7 +707,9 @@ public class TestIdentityTracker {
                 latch.countDown();
             };
 
-            IdentityTracker identityTracker = new IdentityTracker(pinger, pingListener, (_)->{});
+            IdentityTracker identityTracker = new IdentityTracker(pinger,
+                                                                  pingListener,
+                                                                  (_)->{}, new PeerAddressPolicy(true, true));
 
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
 

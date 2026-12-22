@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.myster.net.PublicAddressObservations;
 import org.junit.jupiter.api.Test;
 
 import com.myster.filemanager.FileTypeListManager;
@@ -34,6 +35,7 @@ import com.myster.transaction.Transaction;
 import com.myster.transaction.TransactionEvent;
 import com.myster.transaction.TransactionListener;
 import com.myster.transaction.TransactionManager;
+import org.mockito.Mockito;
 
 class TestMysterDatagramExpectedKey {
     @Test
@@ -77,13 +79,13 @@ class TestMysterDatagramExpectedKey {
             }
         };
         MysterDatagramImpl datagram = new MysterDatagramImpl(transactionManager,
-                                                             mock(UDPPingClient.class),
+                                                             Mockito.mock(UDPPingClient.class),
                                                              lookup,
                                                              () -> "test",
                                                              () -> "",
                                                              () -> 6669,
                                                              null,
-                                                             mock(FileTypeListManager.class));
+                                                             Mockito.mock(FileTypeListManager.class), new PublicAddressObservations(), _ -> Optional.empty());
 
         ThreeDnsAddressCandidate candidate = new ThreeDnsAddressCandidate(
                 new PublicKeyIdentity(expectedKey.getPublic()), address);

@@ -18,6 +18,11 @@ public interface StandardDatagramClientImpl<T> {
     public T getObjectFromTransaction(Transaction reply)
             throws IOException;
 
+    /** Called after decrypting a reply with the key used for this transaction. */
+    default T getAuthenticatedReply(Transaction reply, java.security.PublicKey peerKey) throws IOException {
+        return getObjectFromTransaction(reply);
+    }
+
     /**
      * @return serialized data to send to the remote peer
      * @throws IOException if the request cannot be serialized

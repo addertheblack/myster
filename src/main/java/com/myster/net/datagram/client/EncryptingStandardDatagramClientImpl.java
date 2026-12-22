@@ -68,6 +68,6 @@ public class EncryptingStandardDatagramClientImpl<T> implements StandardDatagram
             delegate.getCode()
         );
 
-        return delegate.getObjectFromTransaction(decryptedTransaction);
+        return delegate.getAuthenticatedReply(decryptedTransaction, serverPublicKey);
     }
 }

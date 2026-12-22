@@ -11,7 +11,9 @@ import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
-import com.myster.net.stream.server.ServerStats;
+import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
+import com.myster.net.ServerStatsCard;
 import com.myster.type.MetadataTypeId;
 import com.myster.type.MysterType;
 import org.junit.jupiter.api.BeforeAll;
@@ -135,16 +137,12 @@ class TestAccessEnforcementUtils {
         Identity identity = mock(Identity.class);
         when(identity.getMainIdentity()).thenReturn(Optional.of(rsaKeyPair));
 
-        MessagePak stats = ServerStats.getServerStatsMessagePack(
-                "server",
-                "",
-                1234,
-                identity,
-                fileManager,
-                Optional.empty(),
-                _ -> Optional.of(privateList));
+        var server = new ServerStatsCard.LocalServer("server", "", 1234, identity,
+                                                      _ -> Optional.of(privateList), new PublicAddressObservations());
+        MessagePak stats = ServerStatsCard.getServerStatsMessagePack(server,
+                MysterAddress.createMysterAddress("127.0.0.1"), fileManager, Optional.empty());
 
-        assertTrue(stats.getInt(ServerStats.NUMBER_OF_FILES + privateType).isEmpty(),
+        assertTrue(stats.getInt(ServerStatsCard.NUMBER_OF_FILES + privateType).isEmpty(),
                    "Private type counts must be hidden from unauthorized callers");
     }
 
@@ -165,16 +163,12 @@ class TestAccessEnforcementUtils {
         Identity identity = mock(Identity.class);
         when(identity.getMainIdentity()).thenReturn(Optional.of(rsaKeyPair));
 
-        MessagePak stats = ServerStats.getServerStatsMessagePack(
-                "server",
-                "",
-                1234,
-                identity,
-                fileManager,
-                Optional.of(memberCid),
-                _ -> Optional.of(privateList));
+        var server = new ServerStatsCard.LocalServer("server", "", 1234, identity,
+                                                      _ -> Optional.of(privateList), new PublicAddressObservations());
+        MessagePak stats = ServerStatsCard.getServerStatsMessagePack(server,
+                MysterAddress.createMysterAddress("127.0.0.1"), fileManager, Optional.of(memberCid));
 
-        assertEquals(Optional.of(11), stats.getInt(ServerStats.NUMBER_OF_FILES + privateType),
+        assertEquals(Optional.of(11), stats.getInt(ServerStatsCard.NUMBER_OF_FILES + privateType),
                      "Known members should still see private-type file counts");
     }
 }

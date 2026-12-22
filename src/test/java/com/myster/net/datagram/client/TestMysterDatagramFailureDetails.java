@@ -1,25 +1,16 @@
 package com.myster.net.datagram.client;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 import java.security.KeyPairGenerator;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.junit.jupiter.api.Test;
-
 import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.PublicAddressObservations;
 import com.myster.net.client.ParamBuilder;
 import com.myster.net.datagram.BadPacketException;
 import com.myster.net.datagram.DatagramEncryptUtil;
@@ -28,6 +19,14 @@ import com.myster.transaction.Transaction;
 import com.myster.transaction.TransactionEvent;
 import com.myster.transaction.TransactionListener;
 import com.myster.transaction.TransactionManager;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class TestMysterDatagramFailureDetails {
     @Test
@@ -70,8 +69,14 @@ class TestMysterDatagramFailureDetails {
             listener.set(call.getArgument(2));
             return 1;
         });
-        return new MysterDatagramImpl(transactions, mock(UDPPingClient.class), mock(PublicKeyLookup.class),
-                () -> "test", () -> "", () -> 6669, null, mock(FileTypeListManager.class));
+        return new MysterDatagramImpl(transactions,
+                                      Mockito.mock(UDPPingClient.class),
+                                      Mockito.mock(PublicKeyLookup.class),
+                                      () -> "test",
+                                      () -> "",
+                                      () -> 6669,
+                                      null,
+                                      Mockito.mock(FileTypeListManager.class), new PublicAddressObservations(), _ -> Optional.empty());
     }
 
     private static TransactionEvent reply(byte[] payload) {

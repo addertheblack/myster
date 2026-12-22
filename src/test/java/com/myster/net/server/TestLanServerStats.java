@@ -39,15 +39,13 @@ import com.myster.filemanager.FileTypeListManager;
 import com.myster.identity.Identity;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.DatagramConstants;
 import com.myster.net.datagram.DatagramProtocolManager;
 import com.myster.net.mdns.MysterMdnsAnnouncer;
-import com.myster.net.server.datagram.BidirectionalServerStatsDatagramServer;
-import com.myster.net.server.datagram.ServerStatsDatagramServer;
 import com.myster.net.stream.StreamConstants;
 import com.myster.net.stream.client.MysterDataInputStream;
 import com.myster.net.stream.client.MysterDataOutputStream;
-import com.myster.net.stream.server.ServerStats;
 import com.myster.server.event.ServerEventDispatcher;
 import com.myster.tracker.MysterServerPool;
 import com.myster.tracker.Tracker;
@@ -59,6 +57,7 @@ import com.myster.type.MysterType;
 /** Exercises the real facade dispatcher over loopback and isolates listener and UDP registration. */
 class TestLanServerStats {
     private static final int DEFAULT_PORT = MysterGlobals.DEFAULT_SERVER_PORT;
+    private MysterAddress tcpSource;
 
     private final ServerPreferences preferences = mock(ServerPreferences.class);
     private final FileTypeListManager files = mock(FileTypeListManager.class);
@@ -106,19 +105,19 @@ class TestLanServerStats {
 
     @Test
     void customPortStartupServesTcpStatsOnLanDiscoveryPort() throws Exception {
-        startFacade(7000);
+        startFacade(8000);
 
-        assertTcpStats(DEFAULT_PORT, 7000);
-        assertTcpStats(7000, 7000);
+        assertTcpStats(DEFAULT_PORT, 8000);
+        assertTcpStats(8000, 8000);
         assertDiscoveryRejectsSearch();
     }
 
     @Test
     void customPortStartupServesBothUdpStatsOnDiscoveryPort() throws Exception {
-        startFacade(7000);
+        startFacade(8000);
 
-        assertUdpStats(DEFAULT_PORT, 7000);
-        assertUdpStats(7000, 7000);
+        assertUdpStats(DEFAULT_PORT, 8000);
+        assertUdpStats(8000, 8000);
     }
 
     @ParameterizedTest
@@ -161,24 +160,21 @@ class TestLanServerStats {
         });
         facade = new ServerFacade(mock(Tracker.class), pool, preferences, datagrams, transactions,
                                   identity, files, null,
-                                  mock(ServerEventDispatcher.class, Mockito.RETURNS_DEEP_STUBS));
-        facade.addConnectionSection(new ServerStats(preferences::getIdentityName,
-                preferences::getDescription, preferences::getServerPort, identity, null));
+                                  mock(ServerEventDispatcher.class, Mockito.RETURNS_DEEP_STUBS),
+                                  new com.myster.net.PublicAddressObservations());
+        facade.addServerStats();
         TransactionProtocol otherProtocol = mock(TransactionProtocol.class);
         when(otherProtocol.getTransactionCode()).thenReturn(DatagramConstants.TOP_TEN_TRANSACTION_CODE);
-        facade.addDatagramTransactions(
-                new ServerStatsDatagramServer(preferences::getIdentityName,
-                        preferences::getDescription, preferences::getServerPort, identity, files, null),
-                new BidirectionalServerStatsDatagramServer(preferences::getIdentityName,
-                        preferences::getDescription, preferences::getServerPort, identity, files, pool, null),
-                otherProtocol);
+        facade.addDatagramTransactions(otherProtocol);
     }
 
     private void assertTcpStats(int port, int advertisedPort) throws Exception {
         byte[] response = tcpRequest(port, StreamConstants.SERVER_STATS_SECTION_NUMBER);
         try (var in = new MysterDataInputStream(new ByteArrayInputStream(response))) {
             assertEquals(1, in.read(), "TCP 101 must be accepted on port " + port);
-            assertStats(in.readMessagePack(), advertisedPort);
+            var stats = in.readMessagePack();
+            assertStats(stats, advertisedPort);
+            assertEquals(tcpSource.toString(), stats.getString("/Destination").orElseThrow());
         }
     }
 
@@ -193,6 +189,7 @@ class TestLanServerStats {
             try (var client = new Socket()) {
                 client.connect(loopback.getLocalAddress(), 3000);
                 client.setSoTimeout(3000);
+                tcpSource = new MysterAddress(client.getLocalAddress(), client.getLocalPort());
                 var accepted = loopback.accept().socket();
                 accepted.setSoTimeout(3000);
                 listeners.get(port).accept(accepted);
@@ -211,7 +208,9 @@ class TestLanServerStats {
             TransactionProtocol handler = protocols.get(port).get(code);
             assertNotNull(handler, "UDP " + code + " must be registered on port " + port);
             MessagePak card = MessagePak.newEmpty();
-            card.putInt(ServerStats.PORT, 7001);
+            card.putInt(ServerStatsCard.PORT, 7001);
+            card.putString("/Destination", "127.0.0.1:" + port);
+            card.putStringArray("/publicAddresses");
             ByteArrayOutputStream request = new ByteArrayOutputStream();
             try (var out = new MysterDataOutputStream(request)) {
                 out.writeMessagePack(card);
@@ -227,7 +226,9 @@ class TestLanServerStats {
             handler.transactionReceived(replies::add, transaction, null);
             assertEquals(1, replies.size());
             try (var in = new MysterDataInputStream(new ByteArrayInputStream(replies.getFirst().getData()))) {
-                assertStats(in.readMessagePack(), advertisedPort);
+                var stats = in.readMessagePack();
+                assertStats(stats, advertisedPort);
+                assertEquals(transaction.getAddress().toString(), stats.getString("/Destination").orElseThrow());
             }
         }
         verify(pool, Mockito.atLeastOnce()).suggestAddress(
@@ -235,7 +236,8 @@ class TestLanServerStats {
     }
 
     private void assertStats(MessagePak stats, int advertisedPort) {
-        assertEquals(advertisedPort, stats.getInt(ServerStats.PORT).orElseThrow());
-        assertEquals("LAN stats server", stats.getString(ServerStats.SERVER_NAME).orElseThrow());
+        assertEquals(advertisedPort, stats.getInt(ServerStatsCard.PORT).orElseThrow());
+        assertEquals("LAN stats server", stats.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        assertEquals(0, stats.getStringArray("/publicAddresses").orElseThrow().length);
     }
 }

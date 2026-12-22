@@ -134,7 +134,7 @@ class TestServerFacadePortChange {
             interfaces.when(ServerUtils::findMyLanAddress).thenReturn(List.of());
             ServerFacade facade = new ServerFacade(mock(Tracker.class), null, preferences, datagramManager,
                     transactionManager, new Identity("host", identityDirectory.toFile()),
-                    null, null, new ServerEventDispatcher());
+                    null, null, new ServerEventDispatcher(), new com.myster.net.PublicAddressObservations());
             try {
                 facade.startServer();
                 try (Socket first = connect(firstAddress, oldPort);

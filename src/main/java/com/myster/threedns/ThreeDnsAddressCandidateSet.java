@@ -3,6 +3,7 @@ package com.myster.threedns;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Immutable result of one 3DNS {@code FIND_CLOSEST} request. Left contains
@@ -27,6 +28,12 @@ public record ThreeDnsAddressCandidateSet(
 
     public static ThreeDnsAddressCandidateSet empty() {
         return new ThreeDnsAddressCandidateSet(Optional.empty(), List.of(), List.of());
+    }
+
+    void forEach(Consumer<ThreeDnsAddressCandidate> action) {
+        exact.ifPresent(action);
+        left.forEach(action);
+        right.forEach(action);
     }
 
     /**

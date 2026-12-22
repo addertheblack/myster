@@ -60,7 +60,7 @@ The tracker already groups addresses by identity. The pool owns network checks. 
 | New / changed thing | Owned / created by | Called / used by | Connects to (existing) |
 |---|---|---|---|
 | Discovery address selection | `IdentityTracker` | Type ranking and CID walk through the pool | Address health and identity maps |
-| Alternate checks | Server pool | Verified stats exchanges | TLS, UDP stats and per-address refresh |
+| Alternate checks | Server pool | Address suggestions | TLS and UDP stats using the expected key |
 | Our public addresses | `Myster` | Stats readers, writers and IPv4 UPnP | Local service port and network changes |
 | Shared stats card | Stateless codec | TCP and UDP 101 replies, UDP 102 in both directions | MessagePak, identity and type visibility |
 
@@ -77,7 +77,7 @@ Each string encodes one numeric `MysterAddress`. Top Ten retains UTF strings and
 ### 6. Key decisions & edge cases
 
 - Both Top Ten transports share access checks, order, count and byte limits. Skip ineligible servers before counting. Apply the same selection during each 3DNS neighbor walk.
-- Always send a valid `/Port`. Reject a bad 102 request port. In replies only, preserve the existing 6669 fallback for missing, mistyped or out-of-range ports. A fallback alone cannot replace a working address.
+- An omitted `/Port` means 6669 in either direction. A current reply can move a server back to 6669 whether the sender omits the field or sends 6669 explicitly. Reject a mistyped or out-of-range port in a 102 request. In replies, use 6669 for an invalid port only if doing so preserves any known service port.
 - Keep existing port correction. A LAN query to 6669 can return `/Port = 8000`. Use the peer's IP at 8000. An incoming 102 card from UDP source port 53124 with the same `/Port` also points to service port 8000.
 - `/Destination` reports the actual socket address. An observation can suggest a public IP. Always pair it with our configured service port in `/publicAddresses`. Exclude LAN, multicast and other special addresses from public learning.
 
@@ -168,18 +168,21 @@ Paths are relative to `src/main/java/com/myster/`. Brace groups name files in th
    and learn alternatives from the verified exchange. Keep anonymous peers on their current path without merging claims.
    - In `refreshMysterServer` use `ParamBuilder.withExpectedServerPublicKey` on TLS and UDP when the key is known.
      On first contact use the authenticated TLS key for UDP. Require matching stats identity for a keyed check.
-     Reuse TCP ping and expected-key UDP stats at the corrected service address before sharing it.
+     Check the supplied IP and port once. Record a different advertised service port for later
+     verification. The discovery exchange alone cannot verify the service at a different port.
    - Skip individual public hints whose port disagrees with the sender's `/Port`. Filter unsupported families
      and nonpublic IPs before scheduling. Coalesce by address and expected key. An unkeyed or differently keyed
      in-flight refresh cannot certify a claim. Bypass the known-address shortcut for unverified routes.
-     Bound alternate work (initially two active per CID, eight globally, bounded queue and cooldown per pair).
-     Suppress recursive expansion during checks. Release pending work on every exit. Preserve independent caller cancellation.
-   - Commit the verified address on `TrackerUtils.INVOKER`. Keep port correction in `serverStatsCallback` and
-     stale-port cleanup in `refreshStats` for confirmed changes. Never prune working siblings based on a fallback alone.
+     Loop over `suggestAddress` for each authenticated card, including cards from newly learned addresses.
+     Use the same dead-address cache and 60-second suggestion cooldown for all sources.
+     Preserve independent caller cancellation.
+   - Commit the verified address on `TrackerUtils.INVOKER`. Keep port correction in the pool and
+     stale-port cleanup in `refreshStats` for confirmed changes. Never prune working siblings based on a malformed port or a stale reply.
      Group stale cleanup by family and LAN/public class. Preserve healthy siblings on all failures.
    - In `restoreMysterServer`, distinguish an unsupported family from corrupt data before deleting a node.
-     Restore supported addresses as local retry candidates. Keep the profile format. Extend `refreshAllMysterServers`
-     beyond the single best address to recheck restored siblings under their saved key before sharing them.
+     Restore supported addresses as local retry candidates. Keep the profile format. Schedule one stats refresh
+     per server using `getBestAddress()`. Keep pings per address in `IdentityTracker`. A restored alternate
+     can be verified when advertised again or contacted directly.
 
 7. **Connect the handlers.** Pass the observed source and authenticated caller CID into `TopTenReply`. Wire the access reader
    to UDP in `Myster`. Apply `AccessEnforcementUtils.isAllowed` before returning any private results.
@@ -194,7 +197,8 @@ Paths are relative to `src/main/java/com/myster/`. Brace groups name files in th
 
 8. **Filter on receipt.** Replace the regex and `InetAddress.getByName` in `FindClosestDatagramClient.readCandidate`
    with strict numeric IP and port checks. Validate the entire response before filtering unsupported results.
-   In `ThreeDnsLookup` filter seeds and replies before `frontier.addAll`, preserving neighbors, proof and attempt limits.
+   The seed provider supplies live, locally supported addresses. In `ThreeDnsLookup` filter remote hints
+   before queuing them, preserving neighbors, proof and attempt limits.
    In `MysterSearch.resolveTopTenAddresses` and `AsyncNetworkCrawler.addIps` keep hostname resolution on workers.
    Filter before both queue insertion and tracker callbacks, including resolved onramps. Guard `IPQueue.addIP`
    and pool entry points as well. Skipped results must still let the crawl finish.
@@ -205,7 +209,7 @@ Under `src/test/java/com/myster/`, use deterministic network modes, clocks and f
 
 | Suite | Evidence |
 |---|---|
-| `tracker/TestIdentityTracker`, `TestMysterServerPoolImpl`, `TestMysterServerImplementation` | Matrix in §4, two same-family addresses, mapped IPv4, down/unknown, restart, alternate failure, wrong-key races, no recursive probes, cancellation, cleanup and retry. |
+| `tracker/TestIdentityTracker`, `TestMysterServerPoolImpl`, `TestMysterServerImplementation` | Matrix in §4, two same-family addresses, mapped IPv4, down/unknown, restart, alternate failure, wrong-key races, cyclic hints and cooldown, cancellation, cleanup and retry. |
 | `transaction/TestTopTenProtocol`, new `tracker/TestMysterTypeServerList` | Compare actual TCP/UDP bytes and decoded lists for both families, public/member/nonmember, empty, missing type, skipped first server, 100 cap, byte limit and encrypted framing. Test local limits 0, 1 and larger than available. |
 | `transaction/TestFindClosestDatagramProtocol`, `threedns/TestThreeDnsLookup`, `tracker/TestTrackerThreeDnsCandidates` | Exact and both sides, skip before limiting, wraparound, unsupported exact with usable neighbors, malformed literal and port as bad packets, zero DNS and no wasted attempts. |
 | `net/TestServerStatsCard` (new), `transaction/TestBidirectionalServerStatsDatagramProtocol`, `net/server/TestLanServerStats` | Inspect raw MessagePak types and remote ports on all four paths in both families. Cover empty, single and mixed lists, minimal replies, ACLs, missing/wrong types, oversized lists, bad identity and ports 0, −1 and 65536. |

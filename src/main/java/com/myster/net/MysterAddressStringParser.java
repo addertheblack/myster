@@ -29,8 +29,9 @@ public final class MysterAddressStringParser {
      * from 1 to 65535. An unbracketed IPv6 literal always includes the entire host
      * and uses the default port. An explicit IPv6 port requires brackets.
      *
-     * @return empty for missing or malformed input, zones or link-local IPv6 addresses
-     *         whose interface cannot be inferred from this text
+     * Link-local IPv6 literals are valid syntax. Callers decide whether they can use them.
+     *
+     * @return empty for missing or malformed input or an unsupported zone suffix
      */
     public static Optional<UnresolvedMysterAddress> parse(String text) {
         if (text == null) {
@@ -93,6 +94,21 @@ public final class MysterAddressStringParser {
         return Optional.of(new UnresolvedMysterAddress(name, port));
     }
 
+    /** Reads a numeric address with an optional port without DNS. */
+    public static Optional<MysterAddress> parseNumeric(String text) {
+        return parse(text).flatMap(UnresolvedMysterAddress::literalAddress);
+    }
+
+    /** Parses a bare numeric IP and a separate port. Names, brackets, zones and embedded ports are invalid. */
+    public static Optional<MysterAddress> parseIp(String ip, int port) {
+        if (ip == null || !isPortValid(port) || ip.contains("%") || ip.contains("[") || ip.contains("]")
+                || (!ip.contains(":") && !IPV4.matcher(ip).matches())) {
+            return Optional.empty();
+        }
+
+        return parseLiteral(ip, port).flatMap(UnresolvedMysterAddress::literalAddress);
+    }
+
     private static Optional<UnresolvedMysterAddress> parseLiteral(String host, int port) {
         // JDK 26 accepts overlong zero-padded IPv6 groups such as 00001.
         int colon = host.lastIndexOf(':');
@@ -104,12 +120,9 @@ public final class MysterAddressStringParser {
                 return Optional.empty();
             }
         }
+
         try {
-            InetAddress address = InetAddress.ofLiteral(host);
-            if (address instanceof Inet6Address && address.isLinkLocalAddress()) {
-                return Optional.empty();
-            }
-            return Optional.of(new UnresolvedMysterAddress(address, port));
+            return Optional.of(new UnresolvedMysterAddress(InetAddress.ofLiteral(host), port));
         } catch (IllegalArgumentException invalidLiteral) {
             return Optional.empty();
         }
