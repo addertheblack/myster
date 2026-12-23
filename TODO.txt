@@ -61,7 +61,10 @@
       Require automatic LAN discovery and full LAN operation in all three modes. With
       internet disconnected and empty profiles, verify peers find each other, search,
       browse, download and resume in both directions. Check rejoin and deduplication.
-    - P6. Run the entire client and server scenario in all three modes on separate
+    - P7. After P3, evaluate gateway libraries and implement independent IPv4 UPnP
+      mappings and IPv6 firewall pinholes for TCP and UDP. Verify external access,
+      renewal, port changes, recovery and cleanup. See D-011 and ipv6-gateway-control.
+    - P6. After P4, P5 and P7, run the entire client and server scenario in all three modes on separate
       machines. Include interrupted downloads, restart, resume, dual-stack fallback
       in both directions and both stats operations across upgraded peers.
 - Split off concurrency library from Myster and publish to Maven.

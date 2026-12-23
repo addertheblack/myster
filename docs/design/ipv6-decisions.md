@@ -66,7 +66,7 @@ An isolated Linux/OpenJDK 26 probe exchanged TCP and UDP payloads over both loop
 with one wildcard per transport. A second IPv4 TCP wildcard on the same port failed with
 “Address already in use”. Cover both families with integration tests against Myster itself.
 Revisit separate listeners only if a supported configuration reproduces a problem with the
-shared binding. Keep protocol dispatch, TLS identity and IPv4 UPnP policy unchanged.
+shared binding. Keep protocol dispatch, TLS identity and same-port IPv4 UPnP policy unchanged. D-011 adds IPv6 gateway control.
 
 ## D-006 · Candidate selection · Resolved
 
@@ -118,8 +118,32 @@ UDP 101 as one-way queries that work without a requester card. Use the same Mess
 card for their replies and for both directions of UDP 102. Select 101 at startup when
 the requester cannot yet supply stats. A failed 102 does not trigger a downgrade.
 
-Every card describes the sender's server. Require `/Destination` and `/publicAddresses`
-in both directions, including minimal replies while file lists initialize. A LAN-only
+Every card describes the sender's server. Send `/Destination` and `/publicAddresses`
+in both directions, including minimal replies while file lists initialize. As clarified
+by the user, address information is optional on receipt. Skip absent observations and
+hints while retaining validation of supplied addresses and the direct route. A LAN-only
 server can answer either query with an empty `/publicAddresses` array.
 An omitted `/Port` means 6669 in either direction. If a supplied port is mistyped or
 outside 1–65535, reject a 102 request and use 6669 for a 101 or 102 reply.
+
+## D-011 · Automatic inbound gateway access · Resolved
+
+The user requires independent TCP and UDP setup for both families on the configured
+service port, including maintenance across changes. This revises the earlier exclusion
+of automatic IPv6 firewall configuration and supports D-001 and D-009. See
+[P7 gateway control](ipv6.md#gateway-control) and the [delivery order](ipv6.md#delivery-order-and-release-checks).
+
+Keep IPv4 same-port forwarding and add leased IPv6 firewall pinholes. Router support
+and permission are environmental prerequisites. Never rely on IPv4 discovery to
+configure IPv6. A manual rule is a fallback when automatic setup is unavailable.
+Keep gateway-derived hints separate by family and verify candidates through P2 as usual.
+
+The user requested a separate project for the gateway work. P7 depends on P3's
+listener lifecycle and must pass before P6 release checks. P3 keeps the existing
+IPv4 integration. WaifUPnP 1.0 discovers gateways only over IPv4, has no IPv6
+pinhole API and cannot confirm a mapping's target with its isMapped check.
+
+Library selection remains open for P7. Evaluate a maintained dual-stack library
+first, then a licensed extension or a dedicated client if necessary. No new
+dependency or removal of WaifUPnP is assumed. PCP remains outside the initial
+UPnP scope.

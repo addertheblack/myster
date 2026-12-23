@@ -96,8 +96,9 @@ public class StandardSuiteStream {
         var card = ServerStatsCard.decode(socket.in.readMessagePack(), false);
         var key = socket.getAuthenticatedPeerKey();
         if (key.isPresent() && card.identity().equals(key)) {
-            observations.record(generation, card.destination(), PublicAddressObservations.Direction.REPLY,
-                    ServerCid.fromPublicKey(key.get()), socket.getInetAddress());
+            card.destination().ifPresent(destination ->
+                    observations.record(generation, destination, PublicAddressObservations.Direction.REPLY,
+                                        ServerCid.fromPublicKey(key.get()), socket.getInetAddress()));
         }
         return card;
     }

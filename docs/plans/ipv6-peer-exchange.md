@@ -149,7 +149,8 @@ Paths are relative to `src/main/java/com/myster/`. Brace groups name files in th
      Omit the port only when it is 6669. Keep an actual empty array.
    - Use one decoder in `StandardSuiteStream.getServerStats`, both UDP clients' `getObjectFromTransaction` and
      `BidirectionalServerStatsDatagramServer.readClientStats`. Validate type, count and numeric syntax before mutation.
-     Propose at most eight addresses and 64 characters per numeric string. Reject missing or malformed address fields,
+     Propose at most eight addresses and 64 characters per numeric string. Accept either or both address
+     fields being omitted. Skip missing observations and hints. Reject malformed address fields,
      including null array entries. Test through serialized bytes so the tests exercise `MessagePak.fromBytes`.
      Use `isPortValid` with the request/reply distinction in §6. Fail through `IOException` or `BadPacketException` and complete the future.
    - Keep the startup choice in `getBidirectionalServerStats`. All responders send minimal cards when counts are unavailable.

@@ -39,8 +39,9 @@ public class ServerStatsDatagramClient implements StandardDatagramClientImpl<Ser
                 if (!card.identity().equals(key)) {
                     throw new IOException("Stats identity differs from authenticated peer");
                 }
-                observations.record(generation, card.destination(), PublicAddressObservations.Direction.REPLY,
-                                    ServerCid.fromPublicKey(key.get()), transaction.getAddress().getInetAddress());
+                card.destination().ifPresent(destination ->
+                        observations.record(generation, destination, PublicAddressObservations.Direction.REPLY,
+                                            ServerCid.fromPublicKey(key.get()), transaction.getAddress().getInetAddress()));
             }
             return card;
         }

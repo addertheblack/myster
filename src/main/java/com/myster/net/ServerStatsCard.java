@@ -33,10 +33,12 @@ import com.myster.type.MysterType;
  *
  * @param advertisedPort the sender's port, defaulting to 6669 when omitted.
  *        Empty only for a reply with an explicitly invalid port.
+ * @param destination the sender's observation of the recipient, if supplied
+ * @param publicAddresses public route hints, empty when omitted
  * @param fileCounts visible file counts keyed by the type's hexadecimal string
  */
 public record ServerStatsCard(Optional<Integer> advertisedPort,
-                              MysterAddress destination,
+                              Optional<MysterAddress> destination,
                               List<MysterAddress> publicAddresses,
                               Optional<PublicKey> identity,
                               Optional<String> version,
@@ -171,9 +173,14 @@ public record ServerStatsCard(Optional<Integer> advertisedPort,
         return stats;
     }
 
+    // Typed getters return empty for both absent and mistyped fields.
+    private static boolean hasField(MessagePak stats, String path) {
+        return stats.isAValue(path) || stats.isADirectory(path);
+    }
+
     /** An omitted /Port advertises the default. Only an explicitly invalid port returns empty. */
     private static Optional<Integer> advertisedPort(MessagePak stats) {
-        if (!stats.isAValue(PORT) && !stats.isADirectory(PORT)) {
+        if (!hasField(stats, PORT)) {
             return Optional.of(MysterAddress.DEFAULT_PORT);
         }
         return stats.getInt(PORT).filter(MysterAddressStringParser::isPortValid);
@@ -199,9 +206,16 @@ public record ServerStatsCard(Optional<Integer> advertisedPort,
             throw new BadPacketException("Invalid server speed", ex);
         }
 
-        var target = numeric(stats.getString(DESTINATION).orElse(null));
-        var entries = stats.getStringArray(PUBLIC_ADDRESSES)
-                .orElseThrow(() -> new BadPacketException("Missing or invalid public addresses"));
+        Optional<MysterAddress> target = Optional.empty();
+        if (hasField(stats, DESTINATION)) {
+            var text = stats.getString(DESTINATION)
+                    .orElseThrow(() -> new BadPacketException("Invalid stats destination type"));
+            target = Optional.of(numeric(text));
+        }
+        var entries = hasField(stats, PUBLIC_ADDRESSES)
+                ? stats.getStringArray(PUBLIC_ADDRESSES)
+                        .orElseThrow(() -> new BadPacketException("Invalid public addresses"))
+                : new String[0];
 
         if (entries.length > MAX_ADDRESSES) {
             throw new BadPacketException("Too many public addresses");

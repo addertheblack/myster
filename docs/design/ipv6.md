@@ -39,7 +39,8 @@ against a dual-stack server and the reverse direction for each supported family.
 
 | Requirement | Priority | Design component | Status |
 |---|---|---|---|
-| IPv4-only, IPv6-only and dual-stack operation | Must Have | [Addresses](#addresses), [Connections](#connections), P1–P6 | Covered |
+| IPv4-only, IPv6-only and dual-stack operation | Must Have | [Addresses](#addresses), [Connections](#connections), P1–P7 | Covered |
+| Automatic inbound TCP and UDP access on supporting IPv4 and IPv6 gateways | Must Have | [Gateway control](#gateway-control), P7 and P6 | Covered |
 | Internet discovery | Must Have | [Peer exchange](#peer-exchange) and [Discovery](#discovery), P2–P4 | Covered |
 | Automatic LAN discovery | Must Have | [Discovery](#discovery), [Wi-Fi tests](#wi-fi-tests), P5 | Gap |
 | LAN operation without internet access | Must Have | [Connections](#connections) and [Search and transfer](#search-and-transfer), P3–P6 | Covered |
@@ -102,7 +103,7 @@ working when only one family is available. Investigate separate listeners only a
 a shared binding problem on a supported platform.
 
 Surface an unexpected bind failure, preserve working listeners and roll back a failed port
-switch. Keep UPnP specific to IPv4 and independent of IPv6 startup.
+switch. Start each gateway operation independently after the main listeners are ready.
 Check local resource links (`MysterLinkService` hardcodes 127.0.0.1), singleton startup and
 local host diagnostics with IPv4 disabled. Choose a reachable local loopback for self links.
 
@@ -112,6 +113,39 @@ on failure or a bounded delay within the existing operation deadline. A working 
 not prove TCP reachability. Verify the expected identity before accepting a connection. Never
 downgrade verification. Cancel pending work, discard stale callbacks and show one final error
 when all candidates fail. Audit Add Server, messages, startup, picker and crawlers for blocking DNS.
+
+### Gateway control
+
+D-011 makes automatic router configuration a Must Have in P7. On supporting gateways
+Myster must enable inbound TCP and UDP for its committed service port on each available
+family. IPv4 uses same-port UPnP mappings. IPv6 uses the gateway's
+[WANIPv6FirewallControl service](https://upnp.org/specs/gw/UPnP-gw-WANIPv6FirewallControl-v1-Service.pdf)
+to admit traffic to this host's global IPv6 address without translation.
+
+P7 starts with a library evaluation. Check IPv6-only discovery and control, IPv4
+mapping target inspection, lease management, maintenance, licensing, transitive
+dependencies and packaging on all three desktops. Compare a maintained library with
+extending WaifUPnP or a small dedicated client. Record the selection and evidence
+before committing to a dependency. P3 retains the current IPv4 integration and
+provides listener readiness, committed port changes and shutdown to P7.
+
+The application owns independent background work for each family. Discover the gateway
+on the relevant interface, request both protocols, maintain leases and replace the rules
+on a committed port or network change. Release owned rules on shutdown.
+Check IPv4 mapping ownership before replacement or removal. Preserve user rules.
+For IPv6, select a stable public address on the gateway-facing interface, use it for
+control and track each pinhole ID and expiry separately. Test partial failures,
+stale callbacks and address changes without losing valid hints for the other family. Never expose a
+separate discovery port, the launcher or another device. Preserve working rules on a
+failed rebind. Failure or absence of one service must leave the other family, local
+service and outbound connections usable. Explain which protocol needs manual setup.
+
+Only a current pair of gateway rules supplies a gateway-derived stats hint for that family.
+Keep P2's independent observations and remote identity verification. Router success
+cannot establish end-to-end reachability through upstream or host firewalls.
+From an independent network test both protocols on each family without prior outbound
+traffic to the test peer. Repeat after renewal, port change, gateway restart and app
+restart. Verify cleanup and denied or unavailable gateway behavior separately.
 
 ## Peer exchange
 
@@ -193,7 +227,9 @@ Each address string represents one numeric IP and port using the D-002 syntax, f
 `"203.0.113.8:8000"` or `"[2001:db8::8]:8000"`. Use MessagePak's `putString` for
 `/Destination` and `putStringArray` for `/publicAddresses`. Parse each string as a
 `MysterAddress` on receipt. Bound the size of `/publicAddresses` and validate the fields
-before changing tracker state. Require `/Destination` and `/publicAddresses`.
+before changing tracker state. Receive `/Destination` and `/publicAddresses`
+independently. If omitted, skip the destination observation or use an empty hint
+list respectively. Reject mistyped, malformed or oversized address fields.
 An omitted `/Port` means 6669 in both requests and replies. If the supplied port is
 mistyped or outside 1–65535, reject a 102 request and use 6669 for a 101 or 102 reply.
 Keep the observed peer route and configured port available for ordinary discovery.
@@ -277,7 +313,7 @@ when both families are available.
 Repeated reports and UPnP results must never add excluded addresses to public observations
 or advertisements. Verify that LAN discovery still works and a mixed `/publicAddresses`
 array triggers verification only for eligible entries. Include positive cases for both families.
-Check minimal replies, missing required fields, conflicting observations,
+Check minimal replies, omitted and malformed address fields, conflicting observations,
 outbound-only UDP mappings, same-port forwarding, LAN discovery on 6669, port changes and a
 dual-stack peer verifying and sharing an IPv6 alternate learned over IPv4 in one crawl.
 
@@ -356,12 +392,13 @@ Each slug names a proposed pair under `docs/plans/<slug>.md` and
 
 | Project | Depends on | Independently checkable result |
 |---|---|---|
-| P1 [Address parsing and formatting](../plans/ipv6-endpoints.md) · [Results](../impl_summary/ipv6-endpoints.md) | None | Implemented. Automated checks cover canonical text, key equality, header copy, saved addresses, partial file restoration and DNS outside the EDT. Live network checks remain in P2–P6. |
+| P1 [Address parsing and formatting](../plans/ipv6-endpoints.md) · [Results](../impl_summary/ipv6-endpoints.md) | None | Implemented. Automated checks cover canonical text, key equality, header copy, saved addresses, partial file restoration and DNS outside the EDT. Live network checks remain in P2–P7. |
 | P2 [Peer exchange](../plans/ipv6-peer-exchange.md) · [Results](../impl_summary/ipv6-peer-exchange.md) | P1 | Implemented. Controlled peers passed all four bootstrap cases, shared stats and discovery selection. 156 focused tests passed with IPv4 forced and again with IPv6 preferred. Live multi-host bootstrap, path failure and router forwarding remain open. |
-| P3 [IPv6 transports](../plans/ipv6-transports.md) | P1–P2 | Run the shared wildcard tests from [Connections](#connections). Verify IPv4-only, IPv6-only and dual-stack ping, stats, TLS browse and direct transfer at 6669 and a changed port, including restart and failed rebind. |
+| P3 [IPv6 transports](../plans/ipv6-transports.md) | P1–P2 | Run the shared wildcard tests from [Connections](#connections). Verify IPv4-only, IPv6-only and dual-stack ping, stats, TLS browse and direct transfer at 6669 and a changed port, including restart and failed rebind. Preserve existing IPv4 UPnP behavior. |
 | P4 ipv6-bootstrap-search | P2–P3 | Verify the [post-bootstrap tracker matrix](#what-success-looks-like) from one crawl. Test one family timing out in each direction, wrong keys, cancellation and a DNS name with multiple answers. |
 | P5 ipv6-lan | P2–P3, can overlap P4 | Two LAN machines discover each other, withdraw and rejoin in all three modes. Include scoped IPv6 links, dual-stack deduplication and the [Wi-Fi tests](#wi-fi-tests). |
-| P6 ipv6-transfer-release | P4–P5 | Run the [full scenario](#what-success-looks-like) in all three modes, including interrupted multi-source transfers. Exercise both 101 and 102 across upgraded peers. Verify no duplicate results or leaked listeners. |
+| P7 ipv6-gateway-control | P2–P3, can overlap P4 and P5 | Select and validate the [gateway control](#gateway-control) implementation. Prove independent IPv4 mappings and IPv6 pinholes for TCP and UDP from outside the LAN, including renewal, recovery and cleanup. |
+| P6 ipv6-transfer-release | P4, P5 and P7 | Run the [full scenario](#what-success-looks-like) in all three modes, including interrupted multi-source transfers. Repeat external inbound checks and exercise both 101 and 102 across upgraded peers. Verify no duplicate results or leaked listeners. |
 
 Use deterministic unit fixtures first, then actual network interfaces on Linux, macOS and Windows.
 Record OS, JDK, network mode, client/server builds, advertised and connected addresses and file
@@ -403,13 +440,15 @@ case also passes with IPv4 forced. Bounding the queue of waiting sockets remains
 
 ## Convergence review
 
-- **Resolved architecture.** D-001 through D-010 cover scope, addresses, transport, selection,
-  Top Ten parity and shared stats for 101 and 102.
+- **Resolved architecture.** D-001 through D-011 cover scope, addresses, transport, selection,
+  Top Ten parity, shared stats for 101 and 102 and independent gateway control.
   P1 implements the unscoped address contract. P2 implements peer exchange. Prefer current sockets, tracker, framing and mDNS service over new
   infrastructure. Coordinate the protocol upgrade across the network, including the onramp.
 - **Blockers.** Public IPv6 bootstrap is a release dependency.
   Check DNS and service ownership before P4.
-- **Assumptions.** Extend wildcard validation across supported desktops in P3 and verify
+- **Assumptions.** P7 must verify IPv6-only gateway discovery, control from the selected
+  global address and inbound TCP/UDP on real hardware. Record missing gateway features
+  separately from application failures. Extend wildcard validation across supported desktops in P3 and verify
   IPv6 multicast in the early P5 probe. Test single-stack discovery and propagation with
   a dual-stack seed before relying on that policy for P4.
 - **Gaps.** Local wildcard traffic and concurrent TCP port changes have been verified on Linux.
@@ -417,8 +456,12 @@ case also passes with IPv4 forced. Bounding the queue of waiting sockets remains
   direct connections. Verify the ASUS behavior before choosing a fallback.
   All Must Haves still need end-to-end verification. The riskiest integration cases
   are cold start, scoped resume and learning both address families from one crawl.
-- **Deferred.** Detailed plans follow actual prior results. Cross-family translation and automated
-  IPv6 firewall changes remain outside the proposed scope.
+- **Scope and dependencies.** P7 isolates gateway selection and implementation from P3.
+  WaifUPnP 1.0 lacks IPv6 firewall control. P7 evaluates alternatives against P3's
+  listener lifecycle. P4 and P5 can proceed independently. P6 requires all three.
+- **Deferred.** Host firewall configuration and cross-family translation remain outside scope.
+- **Outcome.** P3 can proceed. Epic convergence remains blocked by the P5 discovery gap.
+  P6 must repeat inbound checks alongside full workflows.
 
 [P2](../plans/ipv6-peer-exchange.md) applies D-003 and D-007 through D-010.
 Verify port correction and both stats operations before deploying the upgrade.

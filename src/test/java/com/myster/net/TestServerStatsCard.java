@@ -96,7 +96,7 @@ class TestServerStatsCard {
         var startup = decode(minimal);
         for (var card : List.of(complete, startup)) {
             assertEquals(8000, card.port());
-            assertEquals(target, card.destination());
+            assertEquals(Optional.of(target), card.destination());
             assertTrue(card.publicAddresses().isEmpty());
             assertEquals(Optional.of("peer"), card.name());
             assertEquals("", card.description());
@@ -182,13 +182,37 @@ class TestServerStatsCard {
         assertEquals(6669, decoded.port());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void addressFieldsAreIndependentlyOptional(boolean request) throws Exception {
+        var stats = MessagePak.newEmpty();
+        stats.putInt(ServerStatsCard.PORT, 8000);
+        var card = ServerStatsCard.decode(MessagePak.fromBytes(stats.toBytes()), request);
+        assertTrue(card.destination().isEmpty());
+        assertTrue(card.publicAddresses().isEmpty());
+        assertEquals(8000, card.port());
+
+        stats.putStringArray(ServerStatsCard.PUBLIC_ADDRESSES, "8.8.8.8:8000");
+        card = ServerStatsCard.decode(MessagePak.fromBytes(stats.toBytes()), request);
+        assertTrue(card.destination().isEmpty());
+        assertEquals(List.of(MysterAddress.createMysterAddress("8.8.8.8:8000")), card.publicAddresses());
+
+        stats.remove(ServerStatsCard.PUBLIC_ADDRESSES);
+        stats.putString(ServerStatsCard.DESTINATION, "[::1]:54000");
+        card = ServerStatsCard.decode(MessagePak.fromBytes(stats.toBytes()), request);
+        assertEquals(Optional.of(MysterAddress.createMysterAddress("[::1]:54000")), card.destination());
+        assertTrue(card.publicAddresses().isEmpty());
+    }
+
     @Test
     void malformedFieldsFailAndSpecialHintsAreSkippedIndividually() throws Exception {
         var card = MessagePak.newEmpty();
         card.putInt("/Port", 8000);
+        card.putInt("/Destination", 123);
+        assertThrows(BadPacketException.class, () -> decode(card));
+        card.putString("/Destination", "1".repeat(65));
         assertThrows(BadPacketException.class, () -> decode(card));
         card.putString("/Destination", "ff02::fb");
-        assertThrows(BadPacketException.class, () -> decode(card));
         card.putString("/publicAddresses", "wrong type");
         assertThrows(BadPacketException.class, () -> decode(card));
         card.putStringArray("/publicAddresses", "host.example:8000");

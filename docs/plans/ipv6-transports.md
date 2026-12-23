@@ -12,6 +12,8 @@
 
 > **Related plan:** [Myster 3DNS - Part 2a: FIND_CLOSEST Protocol and Expected-Key Hook](./myster-3dns-part-2a.md) — depends on: P3 exercises expected-key UDP dispatch after a port change.
 
+> **Related plan:** [Peer-to-Peer Connection Server Picker](./peer-to-peer-server-picker.md) — depends on: typed loopback addresses use direct resolution without tracker admission.
+
 > **Related plan:** [Myster resource links](./myster-resource-links.md) — extends: P3 selects a reachable loopback for own-server navigation.
 
 > **Related plan:** [Private Type Join Links and Invitation Redemption](./private-type-join-links.md) — shares startup with: Relaunch must still forward invitations to the existing instance.
@@ -34,8 +36,9 @@ Keep Myster reachable over IPv4, IPv6 or both from startup through a live port c
 
 ### 2. Non-goals
 
-- No separate listeners per family, new wire formats, legacy protocol support, relay, firewall automation or external port translation.
-- P4 owns DNS alternatives, public bootstrap, search and fallback. P5 owns interface selection, scoped routes, mDNS discovery and Wi-Fi fallback. P6 owns multi-source recovery and release qualification.
+- No separate listeners per family, new wire formats, legacy protocol support, relay, host firewall changes or external port translation.
+- [P7](../design/ipv6.md#gateway-control) owns library selection, dual-stack gateway automation, rule lifetimes and external router validation. P3 keeps the existing IPv4 UPnP integration.
+- P4 owns DNS alternatives, public bootstrap, search and fallback. P5 owns LAN discovery interface selection, scoped routes, mDNS discovery and Wi-Fi fallback. P6 owns multi-source recovery and release qualification.
 - Keep existing TLS, access controls, transaction reply matching, worker pool and queue policy. No changes to LAN classification or subnet scanning.
 
 ### 3. Assumptions & open questions
@@ -52,9 +55,11 @@ On success, route new work to the new port and update the saved setting, stats, 
 
 Use numeric loopback for both local workflows. The launcher and the running instance must agree on one local endpoint. An own-server link uses the current service port and local key after confirmation. Neither operation requires a tracker entry, public seed or connected LAN.
 
+The existing IPv4 UPnP integration runs after both main listeners are ready. A failed port change leaves current mappings intact. P7 will use the same readiness, port commit and shutdown events.
+
 ### 5. Architecture connections
 
-The preferences panel submits a request to the server. The server owns the transition because only it can confirm that both listeners are ready. The application updates router mappings after success. A client asking for stats on an existing session or the discovery port learns the committed service port for its next connection.
+The preferences panel submits a request to the server. The server owns the transition because only it can confirm that both listeners are ready. The application updates existing IPv4 mappings after success. A client asking for stats on an existing session or the discovery port learns the committed service port for its next connection.
 
 | New / changed thing | Owned / created by | Called / used by | Connects to (existing) |
 |---|---|---|---|
@@ -77,18 +82,24 @@ Keep the [P2 card contract](../design/ipv6.md#shared-stats-format-for-101-and-10
 ### 6. Key decisions & edge cases
 
 - **6669 changes roles.** A wildcard TCP listener can conflict with an address-specific listener on the same port. When returning to 6669, release only conflicting discovery listeners and restore them on failure. When leaving it, bind LAN listeners after retiring the wildcard. Keep the same UDP socket through both transitions.
-- **Local availability differs from remote reachability.** Prefer IPv4 loopback where usable to retain current behavior and use IPv6 loopback otherwise. A busy singleton port means ownership may exist. Never start a second owner on the other family or replay arguments after sending them.
-- **Optional services are independent.** IPv6 startup must work without an IPv4 gateway, DNS or multicast. Only a current, confirmed same-port IPv4 mapping for both protocols can contribute a mapped address. A stale callback cannot advertise an earlier port.
+- **Confirmed self links.** Only when opening a confirmed resource link for our own CID, choose a reachable loopback at the current service port. Prefer IPv4 loopback when usable and IPv6 loopback otherwise.
+- **Direct Connect.** Contact the address and port the user supplied. Matching our own CID does not trigger a switch to loopback or a different address family. Preserve existing TLS verification and service-port correction.
+- **Tracker.** Keep loopback out of peer ranking, storage and advertisements for both paths.
+- **Single-instance ownership.** A busy singleton port means ownership may exist. Never start a second owner on the other family or replay arguments after sending them.
+- **IPv4 UPnP.** Gateway unavailability, DNS and multicast failures must not hold up IPv6 startup. Ignore stale mapping results after network or port changes.
 - Revisit D-005 only with a reproducible shared-binding failure on a supported platform. Record the environment and evidence for design review before changing architecture.
 
 ### 7. Acceptance criteria
 
 - [ ] In IPv4-only, IPv6-only and dual-stack modes, a fresh launch, second launch with a URI, confirmed self link and restart work offline. One instance receives the URI exactly once.
+- [ ] Own-server browsing works with an empty tracker. Neither opening a self link nor connecting to a typed loopback address adds a tracker entry or changes the routes for an existing identity.
+- [ ] Direct Connect to our own LAN address still uses that address. Entering `[::1]:7000` contacts IPv6 port 7000 even when IPv4 loopback is available.
 - [ ] On 6669 and a custom port, peers can ping over TCP and UDP, exchange 101 and 102 as applicable, complete an encrypted transaction, browse over authenticated TLS and download identical bytes. Wrong keys fail.
 - [ ] Dual-stack peers use both families concurrently through the same running main listeners. No duplicate dispatch or missing family after rotation.
 - [ ] All three port transitions preserve open sessions, restrict discovery to its intended services and survive restart. Shutdown releases owned sockets.
 - [ ] Occupied TCP or UDP destinations leave the old service, saved port, announcements and mappings intact. Partial startup is visible and recovers. A subsequent valid change succeeds.
-- [ ] Linux, macOS, Windows and real-router evidence is recorded as described in section 10. Missing environments remain explicit open checks.
+- [ ] IPv6-only startup and direct connections work without an IPv4 gateway. A slow or unavailable gateway does not block the UI.
+- [ ] Linux, macOS and Windows evidence is recorded as described in section 10. Missing environments remain explicit open checks.
 
 ---
 ## ✦ IMPLEMENTATION DETAILS (for the implementation agent)
@@ -107,13 +118,13 @@ Paths below are relative to `src/main/java/com/`. Test paths in section 10 are r
 - `myster/transaction/TransactionManager.java` — replace server registrations without losing client work.
 - `myster/net/server/ServerFacade.java` — coordinate startup, port roles, commit, recovery and shutdown.
 - `myster/server/ui/ServerPreferencesPane.java` — submit port edits and reflect completion.
-- `myster/Myster.java` — wire lifecycle, diagnostics, error reporting and mapping work.
+- `myster/Myster.java` — coordinate diagnostics, listener readiness, preference requests and existing IPv4 UPnP work.
 
 ### 9. Step-by-step implementation
 
 1. **Establish regression fixtures first.** Keep the existing two-family payload and concurrent TCP tests. Replace the simulated moves in `TestServerFacadePortChange` with calls to the real facade. Adapt `TestLanServerStats` to start the facade and leave the old preference intact until commit. Its constructed operators and in-memory UDP dispatch do not prove binding.
 
-2. **Remove hostname dependencies.** In `general/net/LocalLoopback.java`, build the two numeric loopbacks from address bytes. Check TCP family usability with a temporary loopback bind on port zero, in stable IPv4-first order independent of JVM address preference. Only skip unavailable families. Surface unexpected errors. In `ApplicationContext.start`, select the first usable address once and pass the result to `connectToSelf` and `newSelf`. Preserve bind-before-publish, sync/flush, owner-only cleanup and the existing password/args acknowledgement. Keep 10457 loopback-only. For a previously published owner, try the other usable loopback only on connect failure before sending any bytes. If a connection succeeds but acknowledgement fails, surface the failure without attempting ownership. In `MysterLinkService.prepareLocal`, read the current port once on its existing worker, use `new MysterAddress(ip, port)` and check the active TCP listener with a bounded local connection before returning a target. Close probes, try the other available loopback on connection failure and fail clearly if neither works. Retain local file checks and pinned identity. Keep loopback outside remote tracker admission. In `Myster.main`, keep interface enumeration best effort and remove the redundant blocking hostname lookup in `printoutAllIpAddresses`.
+2. **Remove hostname dependencies.** In `general/net/LocalLoopback.java`, build the two numeric loopbacks from address bytes. Check TCP family usability with a temporary loopback bind on port zero, in stable IPv4-first order independent of JVM address preference. Only skip unavailable families. Surface unexpected errors. In `ApplicationContext.start`, select the first usable address once and pass the result to `connectToSelf` and `newSelf`. Preserve bind-before-publish, sync/flush, owner-only cleanup and the existing password/args acknowledgement. Keep 10457 loopback-only. For a previously published owner, try the other usable loopback only on connect failure before sending any bytes. If a connection succeeds but acknowledgement fails, surface the failure without attempting ownership. In `MysterLinkService.prepareLocal`, read the current port once on its existing worker, use `new MysterAddress(ip, port)` and check the active TCP listener with a bounded local connection before returning a target. Close probes, try the other available loopback on connection failure and fail clearly if neither works. Retain local file checks and pinned identity. Pass the target directly through `MysterLinkDispatcher` to `ClientWindowProvider.getOrCreateWindow`. Do not ask the tracker for a best address or seed it to satisfy a cache lookup. A header metadata cache miss is normal. Leave Direct Connect unchanged. `ServerLookup` already passes the resolved endpoint to `resolveDirectServer`. For loopback, `MysterServerPoolImpl.resolveDirectServer` verifies the peer over TLS. Its authenticated `DirectServer` result belongs to the caller and stays outside `IdentityTracker`. In `Myster.main`, keep interface enumeration best effort and remove the redundant blocking hostname lookup in `printoutAllIpAddresses`.
 
 3. **Make binding observable.** In `Operator`, extract a package-local preparation method from `getServerSocketChannel`. Pass the same bound channel into the existing accept loop. Preserve idle renewal, stop semantics and socket ownership. Report initial and later bind failures, rate-limit repeats and cancel retries on stop. In `AsyncDatagramSocket.SocketRunner.loop`, signal readiness only after bind and selector registration. Provide a bounded wait for the server path with the original failure cause. Preserve asynchronous client construction and port zero. Clear readiness on channel loss. Make close interrupt backoff, wake selection and prevent another bind. Signal termination in finally. Never close a successful port probe and assume a later main bind will work.
 
@@ -123,7 +134,7 @@ Paths below are relative to `src/main/java/com/`. Test paths in section 10 are r
 
 6. **Serialize changes and shutdown.** In `ServerFacade.changePort`, validate the active old port and requested range, ignore unchanged requests and reject stale or stopped work. Reserve UDP first, then prepare TCP, handling the 6669 conflict as in section 6. Leave unrelated discovery listeners alone for custom-to-custom changes. Stage registrations before exposing them. On failure unwind in reverse order, restore displaced discovery listeners and report any restoration failure. Never stop the old main listener during preparation. On success commit `ServerPreferences.setPort` once, reset observations for the new generation, activate new dispatch and retire old server roles. Coordinate stats reads with commit, including the outgoing `MysterDatagramImpl` port supplier. Restart mDNS once for the committed port. In `shutdownNetworking`, invalidate pending work, stop retries and release staged and active server resources. Keep the existing accepted-socket shutdown path. Never wait for a worker while holding a lock it needs.
 
-7. **Connect preferences and optional services.** Change `ServerPreferencesPane.setOnServerPortChanged` from a post-save notification to a request returning a `PromiseFuture` with success or failure. In `save`, keep unrelated writes and name callbacks, disable repeat port edits while pending and handle success/error via `useEdt()`, including when the preferences window has closed. Restore only the port control on failure and show one actionable alert. In `Myster`, use `PromiseFutures.execute` for blocking changes. Schedule `updateUpnpPortMappings` and `checkUpnpMapping` serially off the EDT and independently of interface refresh and mass ping. Skip gateway calls without usable non-loopback IPv4. Preserve public filtering and old mapping cleanup after commit. Check current port and observation generation before publishing asynchronous results. Report optional failures separately and stop background work on shutdown.
+7. **Connect preferences and optional services.** Change `ServerPreferencesPane.setOnServerPortChanged` from a post-save notification to a request returning a `PromiseFuture` with success or failure. In `save`, keep unrelated writes and name callbacks, disable repeat port edits while pending and handle success/error via `useEdt()`, including when the preferences window has closed. Restore only the port control on failure and show one actionable alert. In `Myster`, use `PromiseFutures.execute` for blocking changes. Run existing IPv4 `updateUpnpPortMappings` and `checkUpnpMapping` off the EDT independently of interface refresh. Skip them without usable non-loopback IPv4. Schedule mapping changes only after both listeners are ready on the committed port. Preserve generation checks, handle gateway failure separately from bind success and cancel pending work at shutdown.
 
 ### 10. Tests to write
 
@@ -138,15 +149,19 @@ Use real sockets, temporary profiles, bounded waits and deterministic cleanup. M
 | `myster/server/ui/TestServerPreferencesPane`, `myster/TestMysterUpnp` | Pending, unchanged, failed and successful saves, EDT callbacks, other edits retained, no mapping changes on failure, absent IPv4, slow gateway, rapid changes and stale observations. |
 | `myster/net/server/TestServerFacadeTransports` **new integration suite** | Run the application protocol checks below before and after rotation and restart using a fresh facade with the saved profile. |
 
+**Loopback regression checks**
+
+Exercise `myster/link/ui/TestMysterLinkDispatcher` and `myster/client/ui/TestClientWindowProvider` with an empty tracker, then with a different cached route for the same key. Assert the confirmed self link uses loopback at the committed port with the local key in both cases. Reuse `myster/tracker/ui/TestServerLookup`, `myster/tracker/TestMysterServerPoolImpl` and `myster/tracker/TestIdentityTracker` for typed loopback, mismatched TLS identity, admission and restore. Check both loopback families and verify the tracker remains unchanged. In `TestServerLookup`, also supply a LAN address whose server returns our own key and verify the original address reaches direct resolution. Do not apply the self-link selector to this path.
+
 **Application protocol checks**
 
 - Send ping and UDP 101/102 from ephemeral peer sockets to the real manager. Inspect source family and port, full/minimal cards, actual destinations and advertised port. Use the shared manager for a real `MysterDatagramImpl.getBidirectionalServerStats` with `ParamBuilder.withExpectedServerPublicKey` on the main port. Initialize the client file lists and assert that transaction 102 actually ran. Separately check initial selection of 101 while lists are unavailable. Check wrong-key failure without downgrade. Two independent local managers would compete for the same destination port.
 - Use `MysterStreamImpl.makeStreamConnection` with a pinned key, ping, TCP 101, `getTypes` and `StandardSuiteStream.getAllFilesAndMetadata`. Exercise `MultiSourceSender` with one direct source using the segment protocol in `myster/net/stream/client/msdownload/InternalSegmentDownloader.java` and a temporary file spanning several blocks. Compare bytes and SHA-256. Keep a connection open across rotation and finish a transfer. Verify rejection with a wrong key and denial of unauthorized private listings.
-- Run sequentially with a temporary home and preferences root. Use `mvn test` with the repository's Mockito agent, then repeat the focused suites via `-Dtest=TestLocalLoopback,TestApplicationContext,TestMysterLinkService,TestOperator,TestAsyncDatagramSocket,TestDatagramProtocolManager,TestTransactionManager,TestServerFacadePortChange,TestLanServerStats,TestServerPreferencesPane,TestMysterUpnp,TestServerFacadeTransports` with `-Djava.net.preferIPv4Stack=true` and separately `-Djava.net.preferIPv6Addresses=true`. Pass flags explicitly to child JVMs where applicable.
+- Run sequentially with a temporary home and preferences root. Use `mvn test` with the repository's Mockito agent, then repeat the focused suites via `-Dtest=TestLocalLoopback,TestApplicationContext,TestMysterLinkService,TestMysterLinkDispatcher,TestClientWindowProvider,TestServerLookup,TestMysterServerPoolImpl,TestIdentityTracker,TestOperator,TestAsyncDatagramSocket,TestDatagramProtocolManager,TestTransactionManager,TestServerFacadePortChange,TestLanServerStats,TestServerPreferencesPane,TestMysterUpnp,TestPublicAddressObservations,TestServerFacadeTransports` with `-Djava.net.preferIPv4Stack=true` and separately `-Djava.net.preferIPv6Addresses=true`. Pass flags explicitly to child JVMs where applicable.
 
 **Live acceptance matrix**
 
-On Linux, macOS and Windows run IPv4-only, IPv6-only and dual-stack hosts with a second upgraded peer. Record actual interface and loopback availability. Include a host without IPv4 loopback and with unresolvable hostname. Start offline with fresh profiles, relaunch with a local URI, then use numeric peer addresses in both directions. Run the application checks on 6669 and a custom port, occupy each replacement transport in turn, release, retry, restart and repeat. On dual stack keep both families active concurrently. Test an IPv4 router from outside with same-port TCP and UDP forwarding and an ephemeral outbound UDP mapping. Verify no temporary port is advertised. Log OS, JDK, builds, actual endpoints, card values, hashes, failures and skips. JVM preference flags and loopback runs alone cannot close these checks.
+On Linux, macOS and Windows run IPv4-only, IPv6-only and dual-stack hosts with a second upgraded peer. Record actual interface and loopback availability. Include a host without IPv4 loopback and with unresolvable hostname. Start offline with fresh profiles, relaunch with a local URI, then use numeric peer addresses in both directions. Run the application checks on 6669 and a custom port, occupy each replacement transport in turn, release, retry, restart and repeat. On dual stack keep both families active concurrently. Verify startup without UPnP and preserve the existing IPv4 mapping on a rejected port change. Log OS, JDK, builds, actual endpoints, card values, hashes, failures and skips. JVM preference flags and loopback runs alone cannot close these checks.
 
 ### 11. Docs / Javadoc to update
 

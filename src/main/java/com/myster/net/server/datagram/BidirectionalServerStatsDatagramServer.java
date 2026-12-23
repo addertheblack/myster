@@ -78,8 +78,8 @@ public class BidirectionalServerStatsDatagramServer extends ServerStatsDatagramS
             }
         }
 
-        transaction.callerCid().ifPresent(cid ->
-                observations.record(generation, card.destination(), Direction.REQUEST, cid, source));
+        transaction.callerCid().ifPresent(cid -> card.destination().ifPresent(destination ->
+                observations.record(generation, destination, Direction.REQUEST, cid, source)));
         if (advertisedIdentity.isPresent()) {
             var identity = advertisedIdentity.get();
             pool.suggestAddress(correctedAddress, identity);

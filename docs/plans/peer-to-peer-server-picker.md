@@ -1,5 +1,7 @@
 # Peer-to-Peer Connection Server Picker
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — required by: direct loopback connections stay outside the tracker.
+
 > **Related plan:** [IPv6 address parsing and formatting](./ipv6-endpoints.md) — follow-up: extends picker literal entry to IPv6.
 
 > **Related plan:** [Search for Servers by Name and Description](./server-name-description-search.md) — predecessor to: provides shared cancellable server resolution reused for cache misses in the selected type’s server-search crawl.

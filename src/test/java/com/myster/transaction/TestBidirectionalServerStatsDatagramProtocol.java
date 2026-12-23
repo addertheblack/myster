@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,6 +22,8 @@ import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
@@ -92,11 +96,19 @@ class TestBidirectionalServerStatsDatagramProtocol {
         }
     }
 
-    @Test
-    void encryptedRoundTripPreservesBusinessCardPairAndResponse() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void encryptedRoundTripPreservesBusinessCardPairAndResponse(boolean includeAddresses) throws Exception {
         MysterServerPool pool = mock(MysterServerPool.class);
         BidirectionalServerStatsDatagramClient delegate = businessCardClient(
                 clientIdentity(), initializedFileManager());
+        if (!includeAddresses) {
+            var stats = MessagePak.newEmpty();
+            stats.putInt(ServerStatsCard.PORT, 7001);
+            stats.putByteArray(ServerStatsCard.IDENTITY, clientKeyPair.getPublic().getEncoded());
+            delegate = spy(delegate);
+            doReturn(encode(stats)).when(delegate).getDataForOutgoingPacket();
+        }
         EncryptingStandardDatagramClientImpl<ServerStatsCard> encryptedClient =
                 new EncryptingStandardDatagramClientImpl<>(
                         delegate, serverKeyPair.getPublic(), Optional.of(clientIdentity()));

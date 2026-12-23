@@ -19,7 +19,10 @@ request for `101` still carries no card. All replies use the same minimal form w
 file lists initialize. Earlier protocol versions are outside the upgrade requirements.
 
 The requester and responder each describe their own server using the same fields.
-Every full or minimal card requires `/Destination` and `/publicAddresses`.
+Myster sends `/Destination` and `/publicAddresses` on full and minimal cards.
+Receivers accept either or both fields being absent. A missing destination supplies
+no observation. An omitted public address list supplies no alternate routes.
+The observed sender IP and advertised service port still identify the direct route.
 An omitted `/Port` means 6669 in either direction.
 
 | Field | MessagePak wire type | Meaning |
@@ -53,8 +56,8 @@ fallback. The UDP 102 requester always uses the full builder. `ServerStats` hand
 TCP section 101 only.
 
 `ServerStatsCard` accepts up to eight public addresses and at most 64 characters per
-address string. Decoding uses numeric IPs only. Missing fields, invalid syntax, incorrect
-types or exceeded bounds reject the card, subject to the reply port fallback above.
+address string. Decoding uses numeric IPs only. Reject supplied address fields with
+invalid syntax, incorrect types or exceeded bounds.
 
 Only authenticated reports feed `PublicAddressObservations`. A report must match the
 transport family. Keep up to 64 reports for 30 minutes. Prefer a confirmed same-port
