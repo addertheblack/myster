@@ -169,8 +169,7 @@ class IdentityTracker implements IdentityProvider {
     }
 
     private static Optional<MysterAddress> preferred(List<MysterAddress> candidates) {
-        return candidates.stream().filter(a -> a.getInetAddress().isLoopbackAddress()).findFirst()
-                .or(() -> candidates.stream().filter(a -> PeerAddressPolicy.isPrivate(a.getInetAddress())).findFirst())
+        return candidates.stream().filter(a -> PeerAddressPolicy.isPrivate(a.getInetAddress())).findFirst()
                 .or(() -> candidates.stream().findFirst());
     }
 
@@ -285,7 +284,7 @@ class IdentityTracker implements IdentityProvider {
      */
     @Override
     public synchronized void addIdentity(MysterIdentity key, MysterAddress address) {
-        if (!policy.supports(address)) {
+        if (!policy.supportsRemotePeer(address)) {
             return;
         }
 
@@ -381,7 +380,7 @@ class IdentityTracker implements IdentityProvider {
     /** Keep known associations for recovery when a local interface goes away. */
     synchronized void networkChanged() {
         addressStates.forEach((address, state) -> {
-            boolean suspended = !policy.supports(address);
+            boolean suspended = !policy.supportsRemotePeer(address);
             if (state.suspended == suspended) {
                 return;
             }
@@ -462,7 +461,7 @@ class IdentityTracker implements IdentityProvider {
         }
         
         record Group(boolean ipv6, boolean local) {}
-        addresses.stream().filter(a -> !a.getInetAddress().isLoopbackAddress())
+        addresses.stream()
                 .collect(Collectors.groupingBy(a -> new Group(a.getInetAddress() instanceof java.net.Inet6Address,
                         PeerAddressPolicy.isPrivate(a.getInetAddress()) || a.getInetAddress().isLinkLocalAddress())))
                 .values().forEach(group -> deleteDownAddresses(key, group));

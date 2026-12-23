@@ -92,9 +92,7 @@ public class MysterStreamImpl implements MysterStream {
     }
 
     private PublicKey downloadKeyFromServer(MysterSocket socket) throws IOException {
-        MessagePak stats = getServerStats(socket);
-        PublicKey verifiedKey = stats.getByteArray(ServerStatsCard.IDENTITY)
-                .flatMap(com.myster.identity.Util::publicKeyFromBytes)
+        PublicKey verifiedKey = getServerStats(socket).identity()
                 .orElseThrow(() -> new IOException("Server stats did not contain a public key"));
         PublicKey peerKey = socket.getAuthenticatedPeerKey()
                                   .orElseThrow(() -> new IOException("Connection has no authenticated peer key"));
@@ -133,7 +131,7 @@ public class MysterStreamImpl implements MysterStream {
     }
 
     @Override
-    public MessagePak getServerStats(MysterSocket socket) throws IOException {
+    public ServerStatsCard getServerStats(MysterSocket socket) throws IOException {
         return StandardSuiteStream.getServerStats(socket, observations);
     }
     

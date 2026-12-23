@@ -144,6 +144,11 @@ public final class PeerAddressPolicy {
         return ip instanceof Inet4Address ? snapshot.ipv4 : snapshot.ipv6;
     }
 
+    /** Tracker entries must identify a remote peer, even when local connections are available. */
+    public boolean supportsRemotePeer(MysterAddress address) {
+        return !address.getInetAddress().isLoopbackAddress() && supports(address);
+    }
+
     /** Private referrals stay on the local prefix shared by the requester and candidate. */
     public boolean canShare(MysterAddress address, InetAddress requester) {
         InetAddress ip = address.getInetAddress();

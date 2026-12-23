@@ -44,6 +44,11 @@ public final class DefaultKnownServerSource implements KnownServerSource {
     }
 
     @Override
+    public PromiseFuture<MysterServer> resolveDirectServer(MysterAddress address) {
+        return pool.resolveDirectServer(address);
+    }
+
+    @Override
     public PromiseFuture<MysterServer> resolveServerCid(ServerCid cid) {
         return dnsLookup.resolve(cid).mapAsyncInline(result -> {
             if (result.status() != ThreeDnsLookupResult.Status.EXACT_VERIFIED) {

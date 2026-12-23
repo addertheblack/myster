@@ -9,6 +9,7 @@ import com.general.util.UnexpectedException;
 import com.general.util.UnexpectedInterrupt;
 import com.myster.hash.FileHash;
 import com.myster.mml.MessagePak;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.client.PingResponse;
 import com.myster.net.datagram.message.MessagePacket;
 import com.myster.search.MysterFileStub;
@@ -30,7 +31,7 @@ public interface MysterDatagram {
 
     public PromiseFuture<MysterType[]> getTypes(final ParamBuilder params);
 
-    public PromiseFuture<MessagePak> getServerStats(final ParamBuilder params);
+    public PromiseFuture<ServerStatsCard> getServerStats(final ParamBuilder params);
 
     /**
      * Performs a bidirectional server stats exchange with the remote server.
@@ -45,7 +46,7 @@ public interface MysterDatagram {
      * @param params connection parameters including the remote server address
      * @return PromiseFuture containing the remote server's stats
      */
-    public PromiseFuture<MessagePak> getBidirectionalServerStats(final ParamBuilder params);
+    public PromiseFuture<ServerStatsCard> getBidirectionalServerStats(final ParamBuilder params);
 
     /**
      * Requests the live public-key/address candidates closest to a target CID.

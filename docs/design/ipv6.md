@@ -56,6 +56,9 @@ use `MysterAddressStringParser` for syntax and canonical formatting.
 downloads write `toString()` and read through the same factory. The header uses
 `toStringWithPort()`. The picker, pool, restored tracker addresses and search queue
 exclude wildcard peers by testing `InetAddress.isAnyLocalAddress()`.
+The tracker rejects loopback peers (`127.0.0.0/8` and `::1`) on suggestion, crawl
+and restore. Direct connections to loopback verify the server over TLS and return
+its stats to the caller without adding the server to the tracker.
 
 D-002 gives the picker, direct connection, preferences and resume a common grammar.
 Accept `example.com` at port 6669 and `example.com:7000` at port 7000, whether DNS
@@ -355,7 +358,7 @@ Each slug names a proposed pair under `docs/plans/<slug>.md` and
 |---|---|---|
 | P1 [Address parsing and formatting](../plans/ipv6-endpoints.md) · [Results](../impl_summary/ipv6-endpoints.md) | None | Implemented. Automated checks cover canonical text, key equality, header copy, saved addresses, partial file restoration and DNS outside the EDT. Live network checks remain in P2–P6. |
 | P2 [Peer exchange](../plans/ipv6-peer-exchange.md) · [Results](../impl_summary/ipv6-peer-exchange.md) | P1 | Implemented. Controlled peers passed all four bootstrap cases, shared stats and discovery selection. 156 focused tests passed with IPv4 forced and again with IPv6 preferred. Live multi-host bootstrap, path failure and router forwarding remain open. |
-| P3 ipv6-transports | P1–P2 | Run the shared wildcard tests from [Connections](#connections). Verify IPv4-only, IPv6-only and dual-stack ping, stats, TLS browse and direct transfer at 6669 and a changed port, including restart and failed rebind. |
+| P3 [IPv6 transports](../plans/ipv6-transports.md) | P1–P2 | Run the shared wildcard tests from [Connections](#connections). Verify IPv4-only, IPv6-only and dual-stack ping, stats, TLS browse and direct transfer at 6669 and a changed port, including restart and failed rebind. |
 | P4 ipv6-bootstrap-search | P2–P3 | Verify the [post-bootstrap tracker matrix](#what-success-looks-like) from one crawl. Test one family timing out in each direction, wrong keys, cancellation and a DNS name with multiple answers. |
 | P5 ipv6-lan | P2–P3, can overlap P4 | Two LAN machines discover each other, withdraw and rejoin in all three modes. Include scoped IPv6 links, dual-stack deduplication and the [Wi-Fi tests](#wi-fi-tests). |
 | P6 ipv6-transfer-release | P4–P5 | Run the [full scenario](#what-success-looks-like) in all three modes, including interrupted multi-source transfers. Exercise both 101 and 102 across upgraded peers. Verify no duplicate results or leaked listeners. |

@@ -1,5 +1,7 @@
 # Channel-based server transport and TLS mode switch
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — required by: P3 preserves accepted TLS sessions across listener replacement.
+
 **Status:** Transport-only implementation; revised at the maintainer's request on 30 November 2026. Focused/full tests pass; manual and sustained-performance gaps remain in the summary.
 
 **Scope:** CHAT-00 in the [chat design](../design/chat.md#8-candidate-delivery-areas).

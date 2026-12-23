@@ -219,10 +219,10 @@ class TestBidirectionalServerStatsDatagramClient {
         Transaction transaction = mock(Transaction.class);
         when(transaction.getData()).thenReturn(encode(response));
 
-        MessagePak parsed = client.getObjectFromTransaction(transaction);
+        ServerStatsCard parsed = client.getObjectFromTransaction(transaction);
 
-        assertEquals("remote", parsed.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
-        assertEquals(7002, parsed.getInt(ServerStatsCard.PORT).orElseThrow());
+        assertEquals("remote", parsed.name().orElseThrow());
+        assertEquals(7002, parsed.port());
 
         when(transaction.getData()).thenReturn(new byte[] { 0, 0, 0, 10, 1 });
         assertThrows(java.io.IOException.class,

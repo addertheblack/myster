@@ -1,5 +1,7 @@
 # Dynamic Port Change Support
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — extended by: P3 keeps the working port until both replacement transports are ready.
+
 > **Related plan:** [Channel-based server transport and TLS handoff](./server-channel-transport.md) — follow-up: replaces socket acceptance while preserving existing connections across operator rotation.
 
 ## Summary

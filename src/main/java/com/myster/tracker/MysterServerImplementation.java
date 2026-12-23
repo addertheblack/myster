@@ -21,10 +21,8 @@ import java.util.logging.Logger;
 import java.util.prefs.Preferences;
 
 import com.general.util.Util;
-import com.myster.application.MysterGlobals;
 import com.myster.mml.MML;
 import com.myster.mml.MMLException;
-import com.myster.mml.MessagePak;
 import com.myster.mml.RobustMML;
 import com.myster.net.MysterAddress;
 import com.myster.net.ServerDescriptionUtils;
@@ -102,92 +100,43 @@ class MysterServerImplementation {
         serverDescription = ServerDescriptionUtils.truncate(node.get(SERVER_DESCRIPTION, ""));
     }
     
-    /**
-     * Refreshes all Stats (Number of files, Speed and upordown) from the IP.
-     * Blocks.
-     * 
-     * @param address
-     */
     MysterServerImplementation(Preferences prefs,
                                IdentityProvider addressProvider,
-                               MessagePak serverStats,
+                               ServerStatsCard serverStats,
                                MysterIdentity identity,
                                MysterAddress address) {
         preferences = prefs;
         this.identity = identity;
         this.identityProvider = addressProvider;
 
-        refreshStats(this, serverStats, address);
+        refreshStats(serverStats, address);
     }
 
     static ExternalName computeNodeNameFromIdentity(MysterIdentity key) {
         return new ExternalName(Util.getMD5Hash(key.toString()));
     }
     
-    void refreshStats(MessagePak serverStats, MysterAddress address) {
-        refreshStats(this, serverStats, address);
-    }
+    /** Associates the advertised service address and removes stale ports before saving. */
+    void refreshStats(ServerStatsCard stats, MysterAddress address) {
+        identityProvider.addIdentity(identity, stats.serviceAddress(address.getInetAddress()));
+        timeOfLastUpdate = System.currentTimeMillis();
+        speed = stats.speed();
+        serverName = stats.name().orElse(null);
+        serverDescription = stats.description();
+        uptime = stats.uptime();
 
-    /** Uses the advertised port from a decoded stats reply, with the default as a fallback. */
-    public static MysterAddress extractCorrectedAddress(MessagePak serverStats,
-                                                        MysterAddress addressIn) {
-        int port = extractPort(serverStats);
+        var table = new NumOfFiles();
+        stats.fileCounts().forEach((type, count) -> table.put("/" + type, count.toString()));
+        numberOfFiles = table;
 
-        return port == addressIn.getPort() ? addressIn
-                : new MysterAddress(addressIn.getInetAddress(), port);
-    }
-    
-    private void refreshStats(MysterServerImplementation server, MessagePak serverStats, MysterAddress addressIn) {
-        int port = extractPort(serverStats);
-        
-        var address = extractCorrectedAddress(serverStats, addressIn);
-        
-        identityProvider.addIdentity(identity, address);
-        
-        server.timeOfLastUpdate = System.currentTimeMillis();
-        String temp = serverStats.getString(ServerStatsCard.SPEED).orElse("1");
-        server.speed = Double.valueOf(temp).doubleValue();
-
-        server.serverName = serverStats.getString(ServerStatsCard.SERVER_NAME).orElse(null);
-        server.serverDescription = ServerDescriptionUtils.truncate(
-                serverStats.getString(ServerStatsCard.SERVER_DESCRIPTION).orElse(""));
-
-        server.uptime = serverStats.getLong(ServerStatsCard.UPTIME).orElse(-1L);
-
-        NumOfFiles table = new NumOfFiles();
-        List<String> dirList = serverStats.list(ServerStatsCard.NUMBER_OF_FILES);
-
-        try {
-            if (dirList != null) {
-                for (int i = 0; i < dirList.size(); i++) {
-                    Optional<Integer> s_temp =
-                            serverStats.getInt(ServerStatsCard.NUMBER_OF_FILES  + dirList.get(i));
-                    if (s_temp.isEmpty())
-                        continue; // <- weird err.
-
-                    table.put("/" + dirList.get(i), s_temp.get() + ""); // this is stupid but meh
-                }
-            }
-        } finally {
-            server.numberOfFiles = table;
-        }
-        
-        var addresses = server.identityProvider.getAddresses(server.identity);
-        
-        for (MysterAddress mysterAddress : addresses) {
-            if (mysterAddress.getPort() != port) {
-                log.info("Deleting this address: " + mysterAddress);
-                server.identityProvider.removeIdentity(server.identity, mysterAddress);
+        for (var previous : identityProvider.getAddresses(identity)) {
+            if (previous.getPort() != stats.port()) {
+                log.info("Deleting this address: " + previous);
+                identityProvider.removeIdentity(identity, previous);
             }
         }
-        
         identityProvider.cleanUpOldAddresses(identity);
-        
-        server.save();
-    }
-
-    private static int extractPort(MessagePak serverStats) {
-        return ServerStatsCard.advertisedPort(serverStats).orElse(MysterGlobals.DEFAULT_SERVER_PORT);
+        save();
     }
 
     /** Restores usable peers independently. A bad token must not hide valid siblings. */

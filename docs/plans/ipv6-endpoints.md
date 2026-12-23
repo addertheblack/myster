@@ -1,5 +1,7 @@
 # IPv6 address parsing and formatting
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — required by: P3 passes typed addresses to local connections.
+
 > **Related plan:** [P2 · IPv6 peer exchange](./ipv6-peer-exchange.md) — follow-up: uses canonical addresses in peer discovery and stats.
 
 > **Related plan:** [Peer-to-Peer Connection Server Picker](./peer-to-peer-server-picker.md) — follow-up: extends the deliberately IPv4-only literal grammar while preserving name search and CID selection.

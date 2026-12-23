@@ -46,7 +46,11 @@ class TestMysterStreamImpl {
         return spy(new MysterStreamImpl(mock(MSDownloadLocalQueue.class), _ -> cached));
     }
 
-    private MessagePak stats(PublicKey publicKey) {
+    private ServerStatsCard stats(PublicKey publicKey) throws IOException {
+        return ServerStatsCard.decode(encodedStats(publicKey), false);
+    }
+
+    private MessagePak encodedStats(PublicKey publicKey) {
         MessagePak stats = MessagePak.newEmpty();
         stats.putByteArray(ServerStatsCard.IDENTITY, publicKey.getEncoded());
         stats.putInt(ServerStatsCard.PORT, 6669);
@@ -130,14 +134,14 @@ class TestMysterStreamImpl {
     void serverStatsRetainsConnectionTimeout() throws Exception {
         ByteArrayOutputStream reply = new ByteArrayOutputStream();
         reply.write(1);
-        new MysterDataOutputStream(reply).writeMessagePack(stats(key));
+        new MysterDataOutputStream(reply).writeMessagePack(encodedStats(key));
         MysterSocket statsSocket = mock(MysterSocket.class, withSettings().useConstructor(
                 new MysterDataInputStream(new ByteArrayInputStream(reply.toByteArray())),
                 new MysterDataOutputStream(new ByteArrayOutputStream())));
 
-        MessagePak response = stream(Optional.empty()).getServerStats(statsSocket);
+        ServerStatsCard response = stream(Optional.empty()).getServerStats(statsSocket);
 
-        assertArrayEquals(key.getEncoded(), response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
+        assertArrayEquals(key.getEncoded(), response.identity().orElseThrow().getEncoded());
         verify(statsSocket, never()).setSoTimeout(anyInt());
     }
 
@@ -145,7 +149,9 @@ class TestMysterStreamImpl {
     void keylessStatsAndUnauthenticatedTransportAreRejected() throws Exception {
         MysterStreamImpl stream = stream(Optional.empty());
         connections.when(() -> MysterSocketFactory.makeStreamConnection(address)).thenReturn(socket);
-        doReturn(MessagePak.newEmpty(), stats(key)).when(stream).getServerStats(socket);
+        var keyless = encodedStats(key);
+        keyless.remove(ServerStatsCard.IDENTITY);
+        doReturn(ServerStatsCard.decode(keyless, false), stats(key)).when(stream).getServerStats(socket);
         when(socket.getAuthenticatedPeerKey()).thenReturn(Optional.empty());
 
         assertThrows(IOException.class, () -> stream.makeStreamConnection(address));

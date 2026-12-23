@@ -43,8 +43,12 @@ Include both IPv4 and IPv6 in `/publicAddresses` when known. Send `[]` when none
 known. Trackers verify each supported address before publishing it under the sender's CID.
 
 `ServerStatsCard` owns the field paths, full and minimal builders, file-count visibility
-and address validation. Both builders return a complete MessagePak for the specific
-recipient. TCP and UDP responders use `ServerStatsCard.reply` to select the startup
+and decoding. TCP and UDP clients return the decoded card to callers. The tracker and
+direct connections use its address, identity, metadata and per-type counts. Each caller
+checks the claimed identity against its authenticated peer before trusting it.
+
+Both builders return a complete MessagePak for the specific recipient.
+TCP and UDP responders use `ServerStatsCard.reply` to select the startup
 fallback. The UDP 102 requester always uses the full builder. `ServerStats` handles
 TCP section 101 only.
 
@@ -132,7 +136,7 @@ then discovery handlers are reinstalled so migration cannot remove them.
 - Reject a request with a mistyped or out-of-range `/Port` using `BadPacketException`.
 - Use port 6669 when a decoded stats reply has a missing, mistyped, or out-of-range
   `/Port`.
-- Malformed MessagePak or encoded identity: reject the request.
+- Reject requests and replies containing malformed MessagePak or invalid encoded RSA keys.
 - Local requester file lists unavailable: select transaction `101` before send.
 - Local responder file lists unavailable: return a valid minimal `102` response.
 - Request serialization failure: complete the datagram future with an

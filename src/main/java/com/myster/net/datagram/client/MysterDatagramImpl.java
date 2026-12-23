@@ -107,12 +107,12 @@ public class MysterDatagramImpl implements MysterDatagram {
     }
 
     @Override
-    public PromiseFuture<MessagePak> getServerStats(final ParamBuilder params) {
+    public PromiseFuture<ServerStatsCard> getServerStats(final ParamBuilder params) {
         return doSection(params, new ServerStatsDatagramClient(observations));
     }
 
     @Override
-    public PromiseFuture<MessagePak> getBidirectionalServerStats(final ParamBuilder params) {
+    public PromiseFuture<ServerStatsCard> getBidirectionalServerStats(final ParamBuilder params) {
         if (!hasInitializedLocalServerStats()) {
             return getServerStats(params);
         }

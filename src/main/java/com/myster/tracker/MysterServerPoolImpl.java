@@ -23,7 +23,6 @@ import com.general.events.NewGenericDispatcher;
 import com.general.thread.PromiseFuture;
 import com.general.thread.PromiseFutures;
 import com.myster.cid.ServerCid;
-import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
 import com.myster.net.PeerAddressPolicy;
 import com.myster.net.ServerStatsCard;
@@ -112,7 +111,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     private void restoreMysterServer(String nodeName, Preferences serverNode) throws BackingStoreException {
         var addresses = MysterServerImplementation.extractAddresses(serverNode);
-        var supported = addresses.stream().filter(policy::supports).toList();
+        var supported = addresses.stream().filter(policy::supportsRemotePeer).toList();
         if (supported.isEmpty() && !addresses.isEmpty()) {
             return;
         }
@@ -254,7 +253,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
     }
 
     private void suggestAddress(MysterAddress address, Optional<PublicKeyIdentity> expectedIdentity) {
-        if (closed || !policy.supports(address) || deadCache.isDeadAddress(address)) {
+        if (closed || !policy.supportsRemotePeer(address) || deadCache.isDeadAddress(address)) {
             return;
         }
 
@@ -282,7 +281,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
     @Override
     public synchronized PromiseFuture<MysterServer> resolveServer(MysterAddress address) {
-        if (!policy.supports(address)) {
+        if (!policy.supportsRemotePeer(address)) {
             return PromiseFuture.newPromiseFutureException(
                     new IOException("Address cannot identify a remote server"));
         }
@@ -291,6 +290,28 @@ public class MysterServerPoolImpl implements MysterServerPool {
         // cancelling that request must not cancel other callers or prevent the pool update.
         return PromiseFuture.newPromiseFuture(result ->
                 refreshMysterServer(address).addSynchronousCallback(result::setCallResult));
+    }
+
+    @Override
+    public synchronized PromiseFuture<MysterServer> resolveDirectServer(MysterAddress address) {
+        if (!address.getInetAddress().isLoopbackAddress()) {
+            return resolveServer(address);
+        }
+        if (closed || !policy.supports(address)) {
+            return PromiseFuture.newPromiseFutureException(new IOException("Unavailable address " + address));
+        }
+
+        // Keep the lookup on the authenticated socket. A local connection must not
+        // publish stats, follow address hints or change a tracked peer with the same key.
+        return PromiseFutures.execute(() -> {
+            try (var socket = stream.makeStreamConnection(new ParamBuilder(address))) {
+                var peer = socket.getAuthenticatedPeerKey().map(PublicKeyIdentity::new)
+                        .orElseThrow(() -> new IOException("Missing TLS peer identity"));
+                var card = stream.getServerStats(socket);
+                verifyIdentity(card, Optional.of(peer));
+                return new DirectServer(peer, card.serviceAddress(address.getInetAddress()), card);
+            }
+        });
     }
 
     private Optional<PublicKeyIdentity> knownKey(MysterAddress address) {
@@ -369,7 +390,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
     }
 
     private synchronized PromiseFuture<MysterServer> refresh(Refresh request) {
-        if (closed || !policy.supports(request.address)) {
+        if (closed || !policy.supportsRemotePeer(request.address)) {
             return PromiseFuture.newPromiseFutureException(new IOException("Unavailable address " + request.address));
         }
 
@@ -438,23 +459,15 @@ public class MysterServerPoolImpl implements MysterServerPool {
     /** Apply the advertised service port without issuing a second stats request. */
     private synchronized PromiseFuture<MysterServer> commit(MysterAddress contacted,
                                                             Optional<PublicKeyIdentity> peer,
-                                                            MessagePak stats,
+                                                            ServerStatsCard card,
                                                             long started) {
         try {
-            if (closed || !policy.supports(contacted)) {
+            if (closed || !policy.supportsRemotePeer(contacted)) {
                 throw new IOException("Address no longer available");
             }
 
-            if (peer.isPresent() && !hasExpectedIdentity(stats, peer.get())) {
-                throw new IOException("Unexpected server stats identity");
-            }
-
-            if (peer.isEmpty() && stats.getByteArray(ServerStatsCard.IDENTITY).isPresent()) {
-                throw new IOException("Cannot associate an unauthenticated server key");
-            }
-
-            var card = ServerStatsCard.decode(stats, false);
-            var service = new MysterAddress(contacted.getInetAddress(), card.port());
+            verifyIdentity(card, peer);
+            var service = card.serviceAddress(contacted.getInetAddress());
             MysterIdentity identity = peer.isPresent() ? peer.get() : new MysterAddressIdentity(service);
             var previous = identityTracker.getAddresses(identity);
             boolean changedPort = previous.length > 0 && Arrays.stream(previous)
@@ -465,12 +478,12 @@ public class MysterServerPoolImpl implements MysterServerPool {
                     throw new IOException("Stale port change");
                 }
 
-                if (ServerStatsCard.advertisedPort(stats).isEmpty()) {
+                if (card.advertisedPort().isEmpty()) {
                     throw new IOException("Invalid advertised port cannot replace a known port");
                 }
             }
 
-            var server = serverStatsCallback(contacted, service, stats, identity);
+            var server = serverStatsCallback(contacted, service, card, identity);
             if (peer.isPresent()) {
                 var key = peer.get();
                 confirmedAt.merge(key, started, Math::max);
@@ -493,24 +506,23 @@ public class MysterServerPoolImpl implements MysterServerPool {
         }
     }
 
-    private static boolean hasExpectedIdentity(MessagePak serverStats,
-                                               PublicKeyIdentity expectedIdentity) {
-        return serverStats.getByteArray(ServerStatsCard.IDENTITY)
-                .map(encoded -> Arrays.equals(encoded,
-                                              expectedIdentity.getPublicKey().getEncoded()))
-                .orElse(false);
+    private static void verifyIdentity(ServerStatsCard card, Optional<PublicKeyIdentity> peer) throws IOException {
+        if (!card.identity().equals(peer.map(PublicKeyIdentity::getPublicKey))) {
+            throw new IOException(peer.isEmpty() ? "Cannot associate an unauthenticated server key"
+                                                 : "Unexpected server stats identity");
+        }
     }
 
     private MysterServer serverStatsCallback(MysterAddress addressIn,
                                              MysterAddress address,
-                                             MessagePak statsMessage,
+                                             ServerStatsCard card,
                                              MysterIdentity identity) {
         deleteAddressBasedIdentitiesOnWrongPort(addressIn, address);
 
         WeakReference<MysterServerImplementation> weakReference = cache.get(identity);
         var s = weakReference != null ? weakReference.get() : null;
         if (identityTracker.existsMysterIdentity(identity) && s != null) {
-            s.refreshStats(statsMessage, address);
+            s.refreshStats(card, address);
 
             // this is to make unit tests work - otherwise it's all async and a pain to test
             TrackerUtils.INVOKER.invoke(() -> dispatcher.fire().serverRefresh(s.getInterface()));
@@ -520,7 +532,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
 
         MysterServerImplementation server =
                 create(preferences.node(computeNodeNameFromIdentity(identity).toString()),
-                       statsMessage,
+                       card,
                        identity,
                        address);
 
@@ -575,7 +587,7 @@ public class MysterServerPoolImpl implements MysterServerPool {
     }
 
     private synchronized MysterServerImplementation create(Preferences prefs,
-                                                           MessagePak serverStats,
+                                                           ServerStatsCard serverStats,
                                                            MysterIdentity identity,
                                                            MysterAddress address) {
         var server = new MysterServerImplementation(prefs, identityTracker, serverStats, identity, address);

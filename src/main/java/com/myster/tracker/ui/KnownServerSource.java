@@ -12,7 +12,7 @@ import com.myster.tracker.MysterServer;
  * Fast UI-facing view of locally known servers plus explicit address and CID resolution.
  *
  * <p>Enumeration is non-blocking and does not apply connection- or membership-specific policy;
- * each UI caller supplies its own eligibility rule. Explicit resolution performs the normal
+ * each UI caller supplies its own eligibility rule. Remote resolution performs the normal
  * server-pool refresh and returns the pool-owned server produced from server stats.
  */
 public interface KnownServerSource {
@@ -41,6 +41,14 @@ public interface KnownServerSource {
      * @return independently cancellable future completed with the pool's refreshed server
      */
     PromiseFuture<MysterServer> resolveServer(MysterAddress address);
+
+    /**
+     * Resolves a direct connection requested by the user. A loopback result is local to
+     * the caller and never enters the tracker. Discovery and crawls use {@link #resolveServer}.
+     */
+    default PromiseFuture<MysterServer> resolveDirectServer(MysterAddress address) {
+        return resolveServer(address);
+    }
 
     /**
      * Resolves a server CID through 3DNS and refreshes the exact server through server stats.

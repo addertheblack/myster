@@ -1,8 +1,16 @@
 package com.myster.net;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import com.myster.access.AccessEnforcementUtils;
@@ -19,9 +27,24 @@ import com.myster.type.MysterType;
 
 /**
  * Builds complete stats cards for TCP and UDP 101 replies and both directions of UDP 102.
- * Decoding returns the validated address fields. Other metadata remains in the MessagePak.
+ * The decoded identity is a claim until checked against the authenticated peer.
+ * Startup cards may omit the version, uptime, speed and file counts. Missing uptime
+ * is -1, missing speed is 1, and a missing type is distinct from a count of zero.
+ *
+ * @param advertisedPort the sender's port, defaulting to 6669 when omitted.
+ *        Empty only for a reply with an explicitly invalid port.
+ * @param fileCounts visible file counts keyed by the type's hexadecimal string
  */
-public record ServerStatsCard(int port, MysterAddress destination, List<MysterAddress> publicAddresses) {
+public record ServerStatsCard(Optional<Integer> advertisedPort,
+                              MysterAddress destination,
+                              List<MysterAddress> publicAddresses,
+                              Optional<PublicKey> identity,
+                              Optional<String> version,
+                              Optional<String> name,
+                              String description,
+                              long uptime,
+                              double speed,
+                              Map<String, Integer> fileCounts) {
     public static final String NUMBER_OF_FILES = "/NumberOfFiles/";
     public static final String MYSTER_VERSION = "/MysterVersion";
     public static final String SPEED = "/Speed";
@@ -37,6 +60,17 @@ public record ServerStatsCard(int port, MysterAddress destination, List<MysterAd
 
     public ServerStatsCard {
         publicAddresses = List.copyOf(publicAddresses);
+        fileCounts = Collections.unmodifiableMap(new LinkedHashMap<>(fileCounts));
+    }
+
+    /** Invalid reply ports fall back to the default for initial contact only. */
+    public int port() {
+        return advertisedPort.orElse(MysterAddress.DEFAULT_PORT);
+    }
+
+    /** Use the observed peer IP with its advertised listening port. */
+    public MysterAddress serviceAddress(InetAddress source) {
+        return new MysterAddress(source, port());
     }
 
     /** Settings for one send, shared by full and startup replies if a file list is unavailable. */
@@ -138,7 +172,7 @@ public record ServerStatsCard(int port, MysterAddress destination, List<MysterAd
     }
 
     /** An omitted /Port advertises the default. Only an explicitly invalid port returns empty. */
-    public static Optional<Integer> advertisedPort(MessagePak stats) {
+    private static Optional<Integer> advertisedPort(MessagePak stats) {
         if (!stats.isAValue(PORT) && !stats.isADirectory(PORT)) {
             return Optional.of(MysterAddress.DEFAULT_PORT);
         }
@@ -155,8 +189,10 @@ public record ServerStatsCard(int port, MysterAddress destination, List<MysterAd
 
         int port = advertised.orElse(MysterAddress.DEFAULT_PORT);
 
+        double speed;
         try {
-            if (!Double.isFinite(Double.parseDouble(stats.getString(SPEED).orElse("1")))) {
+            speed = Double.parseDouble(stats.getString(SPEED).orElse("1"));
+            if (!Double.isFinite(speed)) {
                 throw new BadPacketException("Nonfinite server speed");
             }
         } catch (NumberFormatException ex) {
@@ -179,7 +215,29 @@ public record ServerStatsCard(int port, MysterAddress destination, List<MysterAd
             }
         }
 
-        return new ServerStatsCard(port, target, hints);
+        var counts = new LinkedHashMap<String, Integer>();
+        if (stats.isADirectory(NUMBER_OF_FILES)) {
+            for (var type : stats.list(NUMBER_OF_FILES)) {
+                stats.getInt(NUMBER_OF_FILES + type).ifPresent(count -> counts.put(type, count));
+            }
+        }
+
+        return new ServerStatsCard(advertised, target, hints, decodeIdentity(stats),
+                stats.getString(MYSTER_VERSION), stats.getString(SERVER_NAME),
+                ServerDescriptionUtils.truncate(stats.getString(SERVER_DESCRIPTION).orElse("")),
+                stats.getLong(UPTIME).orElse(-1L), speed, counts);
+    }
+
+    private static Optional<PublicKey> decodeIdentity(MessagePak stats) throws BadPacketException {
+        var encoded = stats.getByteArray(IDENTITY);
+        if (encoded.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(encoded.get())));
+        } catch (GeneralSecurityException ex) {
+            throw new BadPacketException("Business card contains an invalid identity", ex);
+        }
     }
 
     private static MysterAddress numeric(String text) throws BadPacketException {

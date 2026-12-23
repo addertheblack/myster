@@ -25,6 +25,8 @@ import com.myster.threedns.ThreeDnsAddressCandidateSet;
  * categories (ie it's a good MPG3 server as well as being just excellent in
  * ROMS) that no additional Memory is wasted listing the server TWICE.. It also
  * cuts down on the number of pings a very good server receives.
+ * The pool ignores loopback suggestions and saved loopback addresses.
+ * Only direct connections may contact a loopback server.
  */
 public interface MysterServerPool {
     /**
@@ -127,6 +129,14 @@ public interface MysterServerPool {
      * @return caller-owned future for the pool-owned refreshed server
      */
     PromiseFuture<MysterServer> resolveServer(MysterAddress address);
+
+    /**
+     * Resolves a direct connection requested by the user. A loopback result is local to
+     * the caller and never enters the tracker. Discovery and crawls use {@link #resolveServer}.
+     */
+    default PromiseFuture<MysterServer> resolveDirectServer(MysterAddress address) {
+        return resolveServer(address);
+    }
 
     /**
      * Suggests a supported address without an explicit identity. Both overloads

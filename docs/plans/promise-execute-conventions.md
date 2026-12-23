@@ -1,5 +1,7 @@
 # Standard background task submission
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — applied by: Port requests run off the EDT and report completion on it.
+
 ## 1. Goal
 
 Document `PromiseFutures.execute(Callable)` and `execute(Callable, Executor)` as

@@ -69,12 +69,12 @@ class TestBidirectionalServerStatsDatagramProtocol {
         verify(pool).suggestAddress(correctedAddress, clientIdentity);
         verify(pool, never()).suggestAddress(correctedAddress);
         assertEquals(1, replies.size());
-        MessagePak response = client.getObjectFromTransaction(replies.getFirst());
-        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
-        assertEquals("Server description", response.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
-        assertEquals(7002, response.getInt(ServerStatsCard.PORT).orElseThrow());
+        ServerStatsCard response = client.getObjectFromTransaction(replies.getFirst());
+        assertEquals("server", response.name().orElseThrow());
+        assertEquals("Server description", response.description());
+        assertEquals(7002, response.port());
         assertArrayEquals(serverKeyPair.getPublic().getEncoded(),
-                          response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
+                          response.identity().orElseThrow().getEncoded());
     }
 
     @Test
@@ -97,7 +97,7 @@ class TestBidirectionalServerStatsDatagramProtocol {
         MysterServerPool pool = mock(MysterServerPool.class);
         BidirectionalServerStatsDatagramClient delegate = businessCardClient(
                 clientIdentity(), initializedFileManager());
-        EncryptingStandardDatagramClientImpl<MessagePak> encryptedClient =
+        EncryptingStandardDatagramClientImpl<ServerStatsCard> encryptedClient =
                 new EncryptingStandardDatagramClientImpl<>(
                         delegate, serverKeyPair.getPublic(), Optional.of(clientIdentity()));
         Transaction encryptedRequest = new Transaction(
@@ -117,8 +117,8 @@ class TestBidirectionalServerStatsDatagramProtocol {
 
         assertEquals(1, replies.size());
         assertEquals(DatagramConstants.STLS_CODE, replies.getFirst().getTransactionCode());
-        MessagePak response = encryptedClient.getObjectFromTransaction(replies.getFirst());
-        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
+        ServerStatsCard response = encryptedClient.getObjectFromTransaction(replies.getFirst());
+        assertEquals("server", response.name().orElseThrow());
         verify(pool).suggestAddress(
                 MysterAddress.createMysterAddress("127.0.0.1:7001"),
                 new PublicKeyIdentity(clientKeyPair.getPublic()));
@@ -234,12 +234,12 @@ class TestBidirectionalServerStatsDatagramProtocol {
                                      request(client.getDataForOutgoingPacket()),
                                      null);
 
-        MessagePak response = client.getObjectFromTransaction(replies.getFirst());
-        assertEquals(7002, response.getInt(ServerStatsCard.PORT).orElseThrow());
-        assertEquals("server", response.getString(ServerStatsCard.SERVER_NAME).orElseThrow());
-        assertEquals("Server description", response.getString(ServerStatsCard.SERVER_DESCRIPTION).orElseThrow());
+        ServerStatsCard response = client.getObjectFromTransaction(replies.getFirst());
+        assertEquals(7002, response.port());
+        assertEquals("server", response.name().orElseThrow());
+        assertEquals("Server description", response.description());
         assertArrayEquals(serverKeyPair.getPublic().getEncoded(),
-                          response.getByteArray(ServerStatsCard.IDENTITY).orElseThrow());
+                          response.identity().orElseThrow().getEncoded());
     }
 
     @Test

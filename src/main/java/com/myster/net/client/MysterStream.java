@@ -11,6 +11,7 @@ import com.myster.hash.FileHash;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterAddress;
 import com.myster.net.MysterSocket;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.stream.client.msdownload.MSDownloadParams;
 import com.myster.search.MysterFileStub;
 import com.myster.type.MysterType;
@@ -50,7 +51,8 @@ public interface MysterStream {
 
     MysterType[] getTypes(MysterSocket socket) throws IOException;
 
-    MessagePak getServerStats(MysterSocket socket) throws IOException;
+    /** Reads a stats reply. Check its claimed identity against the authenticated socket before use. */
+    ServerStatsCard getServerStats(MysterSocket socket) throws IOException;
     
     String getFileFromHash(MysterSocket socket, MysterType type, FileHash[] hashes) throws IOException;
     MessagePak getFileStats(MysterSocket socket, MysterFileStub stub)

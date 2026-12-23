@@ -32,6 +32,7 @@ import com.myster.filemanager.FileItem;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.mml.MessagePak;
 import com.myster.net.MysterSocket;
+import com.myster.net.ServerStatsCard;
 import com.myster.net.client.MysterStream;
 import com.myster.net.server.ConnectionContext;
 import com.myster.net.stream.client.msdownload.MSDownloadLocalQueue;
@@ -137,7 +138,7 @@ class TestThumbnailStreamProtocol {
             @Override
             public void section(ConnectionContext context) throws IOException {
                 MessagePak stats = MessagePak.newEmpty();
-                stats.putString("/name", "after thumbnails");
+                stats.putString(ServerStatsCard.SERVER_NAME, "after thumbnails");
                 stats.putInt("/Port", 6669);
                 stats.putString("/Destination", "127.0.0.1:53531");
                 stats.putStringArray("/publicAddresses");
@@ -170,7 +171,7 @@ class TestThumbnailStreamProtocol {
                 assertImage(raw, stream.getThumbnail(client, TYPE, "raw", 64));
                 assertNull(stream.getThumbnail(client, TYPE, "missing", 64));
                 assertImage(png, stream.getThumbnail(client, TYPE, "png", 64));
-                assertEquals("after thumbnails", stream.getServerStats(client).getString("/name").orElseThrow());
+                assertEquals("after thumbnails", stream.getServerStats(client).name().orElseThrow());
                 serving.get(5, TimeUnit.SECONDS);
                 verify(client, never()).close();
                 verify(server, never()).close();

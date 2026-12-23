@@ -2,10 +2,6 @@ package com.myster.net.server.datagram;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.PublicKey;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
@@ -13,7 +9,6 @@ import java.util.logging.Logger;
 import com.myster.cid.ServerCid;
 import com.myster.filemanager.FileTypeListManager;
 import com.myster.mml.MessagePak;
-import com.myster.net.MysterAddress;
 import com.myster.net.PublicAddressObservations.Direction;
 import com.myster.net.ServerStatsCard;
 import com.myster.net.datagram.BadPacketException;
@@ -70,9 +65,9 @@ public class BidirectionalServerStatsDatagramServer extends ServerStatsDatagramS
         MessagePak clientStats = readClientStats(transaction);
         var card = ServerStatsCard.decode(clientStats, true);
         var source = transaction.getAddress().getInetAddress();
-        var correctedAddress = new MysterAddress(source, card.port());
+        var correctedAddress = card.serviceAddress(source);
 
-        Optional<PublicKeyIdentity> advertisedIdentity = extractIdentity(clientStats);
+        Optional<PublicKeyIdentity> advertisedIdentity = card.identity().map(PublicKeyIdentity::new);
 
         if (transaction.callerCid().isPresent() && advertisedIdentity.isPresent()) {
             ServerCid advertisedCid = ServerCid.fromPublicKey(
@@ -109,22 +104,6 @@ public class BidirectionalServerStatsDatagramServer extends ServerStatsDatagramS
             return in.readMessagePack();
         } catch (IOException exception) {
             throw new BadPacketException("Malformed business card: " + exception.getMessage());
-        }
-    }
-
-    private static Optional<PublicKeyIdentity> extractIdentity(MessagePak clientStats)
-            throws BadPacketException {
-        Optional<byte[]> encodedIdentity = clientStats.getByteArray(ServerStatsCard.IDENTITY);
-        if (encodedIdentity.isEmpty()) {
-            return Optional.empty();
-        }
-
-        try {
-            PublicKey publicKey = KeyFactory.getInstance("RSA")
-                    .generatePublic(new X509EncodedKeySpec(encodedIdentity.get()));
-            return Optional.of(new PublicKeyIdentity(publicKey));
-        } catch (GeneralSecurityException exception) {
-            throw new BadPacketException("Business card contains an invalid identity");
         }
     }
 }

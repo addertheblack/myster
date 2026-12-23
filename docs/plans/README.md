@@ -8,6 +8,7 @@ When adding or substantially changing an authoritative plan, update this index w
 
 | Plan | Abstract |
 |---|---|
+| [P3 · IPv6 transports](ipv6-transports.md) | Verify shared TCP and UDP listeners in three network modes, preserve service on failed port changes and support IPv6-only local startup and self links. |
 | [P2 · IPv6 peer exchange](ipv6-peer-exchange.md) | Choose one verified address per server for Top Ten and 3DNS and learn both families through shared 101 and 102 stats cards. |
 | [IPv6 address parsing and formatting](ipv6-endpoints.md) | Pass `MysterAddress` between modules, accept equivalent IPv6 spellings and write canonical address strings. |
 | [Channel-based Server Transport and TLS Mode Switch](server-channel-transport.md) | Incoming channel/TLS blocking socket with an internal nonblocking-mode seam; unused async service removed and actor/object APIs deferred to a separate design cycle. |

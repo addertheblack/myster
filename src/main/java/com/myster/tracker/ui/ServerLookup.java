@@ -92,7 +92,7 @@ final class ServerLookup {
                 .mapAsyncInline(address -> {
                     notifyStage(stageListener,
                                 new StageUpdate(Stage.CONTACTING, Optional.of(address)));
-                    return serverSource.resolveServer(address);
+                    return serverSource.resolveDirectServer(address);
                 });
     }
 

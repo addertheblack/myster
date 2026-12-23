@@ -558,6 +558,13 @@ and `isPublic` for public hints. Private addresses can still work on the LAN.
 For the actual remote TCP port use `context.socket().getPort()`. The address in
 `ConnectionContext` can carry the default Myster port.
 
+UDP clients and servers share a local socket by port. Both `UDPPingClient` and
+`TransactionManager.sendTransaction` look up the **destination port** in
+`DatagramProtocolManager`. A port may already host outgoing work when the server
+starts using it. Removing a server handler must preserve pending client replies.
+For a live same-host UDP test, use an ephemeral peer socket or a shared manager.
+Two independent managers can compete to bind the same port.
+
 ### Domain-Specific CID Types
 
 Use `MysterTypeCid` for the compact identity derived from a type public key and `ServerCid` for

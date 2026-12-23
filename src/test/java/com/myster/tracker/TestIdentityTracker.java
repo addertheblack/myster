@@ -60,8 +60,8 @@ public class TestIdentityTracker {
                         .setInvoker(TrackerUtils.INVOKER);
             };
             identityTracker = new IdentityTracker(mockPinger, (_) -> {}, (_)->{}, new PeerAddressPolicy(true, true));
-            testAddress = MysterAddress.createMysterAddress("127.0.0.1");
-            testIdentity = new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"));
+            testAddress = MysterAddress.createMysterAddress("192.0.2.1");
+            testIdentity = new MysterAddressIdentity(testAddress);
         }
 
         @Test
@@ -84,8 +84,8 @@ public class TestIdentityTracker {
             var ipv6 = MysterAddress.createMysterAddress("2606:4700::1");
             var ipv4 = MysterAddress.createMysterAddress("8.8.8.8");
             var policy = mock(PeerAddressPolicy.class);
-            when(policy.supports(ipv6)).thenReturn(true);
-            when(policy.supports(ipv4)).thenReturn(true);
+            when(policy.supportsRemotePeer(ipv6)).thenReturn(true);
+            when(policy.supportsRemotePeer(ipv4)).thenReturn(true);
             var lastPing = new AtomicReference<PingResponse>();
             var tracker = new IdentityTracker(mockPinger, lastPing::set, _ -> {}, policy);
             try {
@@ -94,7 +94,7 @@ public class TestIdentityTracker {
                     tracker.waitForPing(address);
                     assertTrue(tracker.isUp(address));
                 }
-                when(policy.supports(ipv6)).thenReturn(false);
+                when(policy.supportsRemotePeer(ipv6)).thenReturn(false);
                 tracker.networkChanged();
                 TrackerUtils.INVOKER.waitForThread();
                 assertEquals(ipv6, lastPing.get().address());
@@ -104,7 +104,7 @@ public class TestIdentityTracker {
                 assertTrue(tracker.isUp(ipv4));
                 assertEquals(Optional.of(ipv4), tracker.getBestAddress(mysterIdentity));
 
-                when(policy.supports(ipv4)).thenReturn(false);
+                when(policy.supportsRemotePeer(ipv4)).thenReturn(false);
                 tracker.networkChanged();
                 assertTrue(tracker.getBestAddress(mysterIdentity).isEmpty());
                 assertEquals(2, tracker.getAddresses(mysterIdentity).length);
@@ -117,18 +117,18 @@ public class TestIdentityTracker {
         void latePingCannotReviveAnUnavailableAddress() throws Exception {
             var pending = new AtomicReference<AsyncContext<PingResponse>>();
             var policy = mock(PeerAddressPolicy.class);
-            when(policy.supports(testAddress)).thenReturn(true);
+            when(policy.supportsRemotePeer(testAddress)).thenReturn(true);
             var tracker = new IdentityTracker(a -> PromiseFuture.<PingResponse>newPromiseFuture(pending::set),
                                               _ -> {}, _ -> {}, policy);
             try {
                 tracker.addIdentity(testIdentity, testAddress);
-                when(policy.supports(testAddress)).thenReturn(false);
+                when(policy.supportsRemotePeer(testAddress)).thenReturn(false);
                 tracker.networkChanged();
                 pending.get().setResult(new PingResponse(testAddress, 1));
                 tracker.waitForPing(testAddress);
                 assertFalse(tracker.isUp(testAddress));
 
-                when(policy.supports(testAddress)).thenReturn(true);
+                when(policy.supportsRemotePeer(testAddress)).thenReturn(true);
                 tracker.networkChanged();
                 assertFalse(tracker.isUp(testAddress));
                 pending.get().setResult(new PingResponse(testAddress, 2));
@@ -304,14 +304,13 @@ public class TestIdentityTracker {
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("192.168.1.1"));
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
 
-            identityTracker.waitForPing(MysterAddress.createMysterAddress("127.0.0.1"));
             identityTracker.waitForPing(MysterAddress.createMysterAddress("192.168.1.1"));
             identityTracker.waitForPing(MysterAddress.createMysterAddress("11.10.10.1"));
 
             Optional<MysterAddress> bestAddress = identityTracker.getBestAddress(mysterIdentity);
 
             assertTrue(bestAddress.isPresent());
-            assertEquals(bestAddress.get(), MysterAddress.createMysterAddress("127.0.0.1"));
+            assertEquals(MysterAddress.createMysterAddress("192.168.1.1"), bestAddress.get());
         }
 
         @Test
@@ -391,7 +390,7 @@ public class TestIdentityTracker {
             Assertions.assertFalse(identityTracker.existsMysterIdentity(testIdentity));
             Assertions.assertFalse(identityTracker.existsMysterIdentity(testIdentity3));
 
-            identityTracker.addIdentity(testIdentity, MysterAddress.createMysterAddress("127.0.0.1"));
+            identityTracker.addIdentity(testIdentity, testAddress);
             identityTracker.addIdentity(testIdentity2, MysterAddress.createMysterAddress("11.10.10.2"));
             identityTracker.addIdentity(testIdentity3, MysterAddress.createMysterAddress("11.10.10.3"));
 
@@ -511,23 +510,6 @@ public class TestIdentityTracker {
         }
 
         @Test
-        public void testGetBestAddressOfflineWithLoopback()
-                throws IOException, InterruptedException {
-            identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("127.0.0.1"));
-            identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("192.168.1.1"));
-            identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
-
-            identityTracker.waitForPing(MysterAddress.createMysterAddress("127.0.0.1"));
-            identityTracker.waitForPing(MysterAddress.createMysterAddress("192.168.1.1"));
-            identityTracker.waitForPing(MysterAddress.createMysterAddress("11.10.10.1"));
-
-            Optional<MysterAddress> bestAddress = identityTracker.getBestAddress(mysterIdentity);
-
-            assertTrue(bestAddress.isPresent());
-            assertEquals(bestAddress.get(), MysterAddress.createMysterAddress("127.0.0.1"));
-        }
-
-        @Test
         public void testGetBestAddressOffline() throws IOException, InterruptedException {
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("192.168.1.1"));
             identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("11.10.10.1"));
@@ -555,16 +537,13 @@ public class TestIdentityTracker {
         }
 
         @Test
-        public void testGetBestAddressOfflineLanLoopbackOnly()
-                throws IOException, InterruptedException {
-            identityTracker.addIdentity(mysterIdentity, MysterAddress.createMysterAddress("127.0.0.1"));
-
-            identityTracker.waitForPing(MysterAddress.createMysterAddress("127.0.0.1"));
-
-            Optional<MysterAddress> bestAddress = identityTracker.getBestAddress(mysterIdentity);
-
-            assertTrue(bestAddress.isPresent());
-            assertEquals(bestAddress.get(), MysterAddress.createMysterAddress("127.0.0.1"));
+        void loopbackCannotBecomeAnOfflineFallback() throws UnknownHostException {
+            for (var literal : List.of("127.0.0.1", "127.42.0.9", "::1", "::ffff:127.0.0.1")) {
+                var address = MysterAddress.createMysterAddress(literal);
+                identityTracker.addIdentity(mysterIdentity, address);
+                assertFalse(identityTracker.exists(address));
+            }
+            assertTrue(identityTracker.getBestAddress(mysterIdentity).isEmpty());
         }
     }
 

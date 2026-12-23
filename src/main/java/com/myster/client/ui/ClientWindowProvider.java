@@ -91,7 +91,7 @@ public class ClientWindowProvider {
                     new ClientWindow.ClientWindowData(address, identity.get(), type, fileName)));
         }
 
-        PromiseFuture<ClientWindow> opening = context.knownServerSource().resolveServer(address).mapAsync(server -> {
+        PromiseFuture<ClientWindow> opening = context.knownServerSource().resolveDirectServer(address).mapAsync(server -> {
             if (!(server.getIdentity() instanceof PublicKeyIdentity keyIdentity)) {
                 return PromiseFuture.newPromiseFutureException(
                         new IOException("The server did not provide a public-key identity."));

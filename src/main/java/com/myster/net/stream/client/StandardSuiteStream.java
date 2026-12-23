@@ -85,7 +85,7 @@ public class StandardSuiteStream {
     }
 
     
-    public static MessagePak getServerStats(MysterSocket socket, PublicAddressObservations observations)
+    public static ServerStatsCard getServerStats(MysterSocket socket, PublicAddressObservations observations)
             throws IOException {
         long generation = observations.generation();
         socket.out.writeInt(StreamConstants.SERVER_STATS_SECTION_NUMBER);
@@ -93,15 +93,13 @@ public class StandardSuiteStream {
 
         checkProtocol(socket.in);
 
-        var stats = socket.in.readMessagePack();
-        var card = ServerStatsCard.decode(stats, false);
+        var card = ServerStatsCard.decode(socket.in.readMessagePack(), false);
         var key = socket.getAuthenticatedPeerKey();
-        if (key.isPresent() && stats.getByteArray(ServerStatsCard.IDENTITY)
-                .filter(bytes -> java.util.Arrays.equals(bytes, key.get().getEncoded())).isPresent()) {
+        if (key.isPresent() && card.identity().equals(key)) {
             observations.record(generation, card.destination(), PublicAddressObservations.Direction.REPLY,
                     ServerCid.fromPublicKey(key.get()), socket.getInetAddress());
         }
-        return stats;
+        return card;
     }
 
     /**

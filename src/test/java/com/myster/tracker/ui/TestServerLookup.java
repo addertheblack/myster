@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.general.thread.AsyncContext;
@@ -33,11 +34,30 @@ import com.general.thread.PromiseFuture;
 import com.myster.cid.ServerCid;
 import com.myster.net.MysterAddressStringParser;
 import com.myster.net.MysterAddress;
+import com.myster.net.client.DnsLookupProtocol;
 import com.myster.tracker.MysterServer;
+import com.myster.tracker.MysterServerPool;
 
 class TestServerLookup {
     private static final ServerLookupCandidate CANDIDATE =
             ServerLookupCandidate.parse("example.com").orElseThrow();
+
+    @ParameterizedTest
+    @ValueSource(strings = { "127.0.0.1:6666", "[::1]:6666" })
+    void typedLoopbackUsesDirectConnection(String text) throws Exception {
+        var pool = Mockito.mock(MysterServerPool.class);
+        var source = new DefaultKnownServerSource(pool, Mockito.mock(DnsLookupProtocol.class));
+        var server = Mockito.mock(MysterServer.class);
+        var address = MysterAddress.createMysterAddress(text);
+        Mockito.when(pool.resolveDirectServer(address)).thenReturn(PromiseFuture.newPromiseFuture(server));
+        var lookup = lookup(source, _ -> PromiseFuture.newPromiseFuture((Void) null),
+                            MysterAddress::createMysterAddress);
+
+        var result = lookup.start(ServerLookupCandidate.parse(text).orElseThrow(), _ -> {});
+        assertSame(server, result.get(2, TimeUnit.SECONDS));
+        Mockito.verify(pool).resolveDirectServer(address);
+        Mockito.verifyNoMoreInteractions(pool);
+    }
 
     @Test
     void sendsCanonicalBracketedAddressOnlyAfterDelay() throws Exception {

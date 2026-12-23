@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -90,11 +92,45 @@ class TestServerStatsCard {
         var full = ServerStatsCard.getServerStatsMessagePack(localServer, target, files, Optional.empty());
         var minimal = ServerStatsCard.getMinimalServerStatsMessagePack(localServer, target);
 
-        var expected = new ServerStatsCard(8000, target, java.util.List.of());
-        assertEquals(expected, decode(full));
-        assertEquals(expected, decode(minimal));
-        assertTrue(full.getString(ServerStatsCard.MYSTER_VERSION).isPresent());
-        assertTrue(minimal.getString(ServerStatsCard.MYSTER_VERSION).isEmpty());
+        var complete = decode(full);
+        var startup = decode(minimal);
+        for (var card : List.of(complete, startup)) {
+            assertEquals(8000, card.port());
+            assertEquals(target, card.destination());
+            assertTrue(card.publicAddresses().isEmpty());
+            assertEquals(Optional.of("peer"), card.name());
+            assertEquals("", card.description());
+            assertTrue(card.fileCounts().isEmpty());
+        }
+        assertEquals(Optional.of("1.0"), complete.version());
+        assertTrue(startup.version().isEmpty());
+        assertEquals(-1L, startup.uptime());
+        assertEquals(1.0, startup.speed());
+    }
+
+    @Test
+    void decodesMetadataAndKeepsZeroCountsDistinctFromMissingTypes() throws Exception {
+        var stats = ServerStatsCard.getMinimalServerStatsMessagePack(localServer,
+                MysterAddress.createMysterAddress("127.0.0.1:6666"));
+        stats.putString(ServerStatsCard.SPEED, "12.5");
+        stats.putLong(ServerStatsCard.UPTIME, 42L);
+        stats.putString(ServerStatsCard.SERVER_DESCRIPTION, "🙂".repeat(256));
+        var type = new MysterType(new byte[16]).toString();
+        stats.putInt(ServerStatsCard.NUMBER_OF_FILES + type, 0);
+        var card = decode(stats);
+        assertEquals(12.5, card.speed());
+        assertEquals(42L, card.uptime());
+        assertEquals("🙂".repeat(255), card.description());
+        assertEquals(Map.of(type, 0), card.fileCounts());
+        assertThrows(UnsupportedOperationException.class, () -> card.fileCounts().clear());
+    }
+
+    @Test
+    void invalidReplyIdentityCannotBecomeAnAnonymousServer() throws Exception {
+        var stats = ServerStatsCard.getMinimalServerStatsMessagePack(localServer,
+                MysterAddress.createMysterAddress("127.0.0.1:6666"));
+        stats.putByteArray(ServerStatsCard.IDENTITY, new byte[] { 1, 2, 3 });
+        assertThrows(BadPacketException.class, () -> ServerStatsCard.decode(stats, false));
     }
 
     @Test
@@ -136,14 +172,14 @@ class TestServerStatsCard {
         when(packet.getData()).thenReturn(bytes.toByteArray());
         for (var codec : new ServerStatsDatagramClient[] {new ServerStatsDatagramClient(observations), client(address)}) {
             var decoded = codec.getObjectFromTransaction(packet);
-            assertEquals(6669, ServerStatsCard.decode(decoded, false).port());
+            assertEquals(6669, decoded.port());
         }
         var stream = new ByteArrayOutputStream();
         stream.write(1);
         stream.write(bytes.toByteArray());
         var decoded = StandardSuiteStream.getServerStats(socket(stream.toByteArray(), new ByteArrayOutputStream()),
                                                          observations);
-        assertEquals(6669, ServerStatsCard.decode(decoded, false).port());
+        assertEquals(6669, decoded.port());
     }
 
     @Test
@@ -161,7 +197,7 @@ class TestServerStatsCard {
         assertThrows(BadPacketException.class, () -> decode(card));
         card.putStringArray("/publicAddresses", "224.0.0.251:8000", "[fe80::1]:8000", "1.1.1.1:7000",
                             "10.0.0.1:8000", "8.8.8.8:8000", "[::ffff:8.8.8.8]:8000");
-        assertEquals(java.util.List.of(MysterAddress.createMysterAddress("8.8.8.8:8000")), decode(card).publicAddresses());
+        assertEquals(List.of(MysterAddress.createMysterAddress("8.8.8.8:8000")), decode(card).publicAddresses());
         card.putString("/Destination", "localhost:7777");
         assertThrows(BadPacketException.class, () -> decode(card));
     }

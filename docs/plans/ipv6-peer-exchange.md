@@ -1,5 +1,7 @@
 # P2 · IPv6 peer exchange
 
+> **Related plan:** [P3 · IPv6 transports](./ipv6-transports.md) — required by: P3 exercises shared stats cards and public observations over real sockets.
+
 [Implementation results and open checks](../impl_summary/ipv6-peer-exchange.md) · [Design and acceptance criteria](#design-section) · [Implementation steps](#9-step-by-step-implementation) · [Tests](#10-tests-to-write)
 
 > **Related plan:** [IPv6 address parsing and formatting](./ipv6-endpoints.md) — predecessor: supplies canonical address strings and value equality.

@@ -56,6 +56,7 @@ import org.mockito.invocation.InvocationOnMock;
 class TestMysterServerPoolImpl {
     private static final Logger log = Logger.getLogger(TestMysterServerPoolImpl.class.getName());
     
+    private MysterAddress remoteAddress;
     private Map<MysterAddress, MessagePak> lookup;
     private Set<MysterAddress> downPingAddresses;
     
@@ -83,6 +84,7 @@ class TestMysterServerPoolImpl {
     @BeforeEach
     void setUp() throws Exception {
 
+        remoteAddress = MysterAddress.createMysterAddress("192.0.2.1");
         lookup = new HashMap<>();
         downPingAddresses = new HashSet<>();
         
@@ -91,7 +93,7 @@ class TestMysterServerPoolImpl {
         MessagePak baseStats = serverStatsFor(pubKey, "Mr. Magoo");
         
         // Addresses without explicit port
-        lookup.put(MysterAddress.createMysterAddress("127.0.0.1"), copyOf(baseStats));
+        lookup.put(remoteAddress, copyOf(baseStats));
         lookup.put(MysterAddress.createMysterAddress("192.168.1.2"), copyOf(baseStats));
         lookup.put(MysterAddress.createMysterAddress("24.20.25.66"), copyOf(baseStats));
         
@@ -124,25 +126,78 @@ class TestMysterServerPoolImpl {
         saveServerPreference(id, ipv4, "Mixed");
         pref.node("Tracker.MysterIPPool")
                 .node(MysterServerImplementation.computeNodeNameFromIdentity(id).toString())
-                .put(MysterServerImplementation.ADDRESSES, ipv4 + " [bad]:80 :: 0.0.0.0 " + ipv6);
+                .put(MysterServerImplementation.ADDRESSES, ipv4 + " [bad]:80 :: 0.0.0.0 127.0.0.1 [::1]:7000 " + ipv6);
         pool = createPool();
         Assertions.assertTrue(pool.existsInPool(ipv4));
         Assertions.assertTrue(pool.existsInPool(ipv6));
         Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("::")));
         Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("0.0.0.0")));
+        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("[::1]:7000")));
         Assertions.assertEquals(id, pool.getCachedMysterServer(ipv6).orElseThrow().getIdentity());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "0.0.0.0", "::", "[::]:7000", "::ffff:0.0.0.0" })
-    void wildcardCannotIdentifyAPeer(String text) throws Exception {
+    @ValueSource(strings = { "0.0.0.0", "::", "[::]:7000", "::ffff:0.0.0.0",
+                             "127.0.0.1", "127.42.0.9:7000", "::1", "[::1]:7000", "::ffff:127.0.0.1" })
+    void wildcardAndLoopbackCannotIdentifyAPeer(String text) throws Exception {
         pool = createPool();
         var address = MysterAddress.createMysterAddress(text);
         pool.suggestAddress(address);
+        pool.suggestAddress(address, new PublicKeyIdentity(identity.getMainIdentity().get().getPublic()));
+        Mockito.verifyNoInteractions(protocol.getStream(), protocol.getDatagram());
         Assertions.assertFalse(pool.existsInPool(address));
         var failure = Assertions.assertThrows(ExecutionException.class,
                 () -> pool.resolveServer(address).get(2, TimeUnit.SECONDS));
         Assertions.assertInstanceOf(IOException.class, failure.getCause());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "127.0.0.1:6666", "[::1]:6666", "127.42.0.9:6666", "[::ffff:127.0.0.1]:6666" })
+    void directLoopbackConnectionDoesNotPublishServer(String text) throws Exception {
+        var address = MysterAddress.createMysterAddress(text);
+        var key = identity.getMainIdentity().orElseThrow().getPublic();
+        var stats = serverStatsFor(key, "Local server");
+        stats.putInt(ServerStatsCard.PORT, 6666);
+        lookup.put(address, stats);
+        var stream = protocol.getStream();
+        Mockito.doReturn(ServerStatsCard.decode(stats, false)).when(stream).getServerStats(Mockito.any(MysterSocket.class));
+        pool = createPool();
+        try {
+            var server = pool.resolveDirectServer(address).get(2, TimeUnit.SECONDS);
+            Assertions.assertEquals(address, server.getBestAddress().orElseThrow());
+            Assertions.assertEquals(new PublicKeyIdentity(key), server.getIdentity());
+            Assertions.assertEquals("Local server", server.getServerName());
+            Assertions.assertTrue(server.isUp());
+            Assertions.assertFalse(server.isUntried());
+            Assertions.assertEquals(42, server.getNumberOfFiles(type));
+            Assertions.assertFalse(pool.existsInPool(address));
+            Assertions.assertFalse(pool.existsInPool(server.getIdentity()));
+            Assertions.assertEquals(0, pref.node("Tracker.MysterIPPool").childrenNames().length);
+            Mockito.verifyNoInteractions(protocol.getDatagram());
+        } finally {
+            pool.close();
+        }
+    }
+
+    @Test
+    void directLoopbackRejectsStatsThatDoNotMatchTheTlsPeer() throws Exception {
+        var address = MysterAddress.createMysterAddress("127.0.0.1:6666");
+        lookup.put(address, lookup.get(remoteAddress));
+        var stats = copyOf(lookup.get(address));
+        var other = new Identity("other-direct.keystore", tempDir.toFile());
+        stats.putByteArray(ServerStatsCard.IDENTITY, other.getMainIdentity().orElseThrow().getPublic().getEncoded());
+        var stream = protocol.getStream();
+        Mockito.doReturn(ServerStatsCard.decode(stats, false)).when(stream).getServerStats(Mockito.any(MysterSocket.class));
+        pool = createPool();
+        try {
+            var failure = Assertions.assertThrows(ExecutionException.class,
+                    () -> pool.resolveDirectServer(address).get(2, TimeUnit.SECONDS));
+            Assertions.assertInstanceOf(IOException.class, failure.getCause());
+            Assertions.assertFalse(pool.existsInPool(address));
+        } finally {
+            pool.close();
+        }
     }
 
     @Test
@@ -157,8 +212,8 @@ class TestMysterServerPoolImpl {
         Assertions.assertFalse(pool.existsInPool(identity2));
         Assertions.assertTrue(pool.lookupIdentityFromName(externalName).isEmpty());
         Assertions.assertFalse(pool
-                .existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+                .existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertFalse(pool.existsInPool(remoteAddress));
 
         Object[] moo = new Object[1];
         CountDownLatch latch = new CountDownLatch(1);
@@ -168,7 +223,7 @@ class TestMysterServerPoolImpl {
             latch.countDown();
         }));
 
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
 
         latch.await(30, TimeUnit.SECONDS);
 
@@ -176,8 +231,8 @@ class TestMysterServerPoolImpl {
 
         Assertions.assertTrue(pool.existsInPool(identity2));
         Assertions.assertFalse(pool
-                .existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+                .existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         Assertions.assertTrue(pool.existsInPool(pool.lookupIdentityFromName(externalName).get()));
 
         moo[0] = null;
@@ -195,12 +250,12 @@ class TestMysterServerPoolImpl {
             log.info("Myster server still there.. trying GC: " + (i + 1));
         }
 
-        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertFalse(pool.existsInPool(remoteAddress));
         Assertions.assertFalse(pool.existsInPool(identity2));
         Assertions.assertTrue(pool.lookupIdentityFromName(externalName).isEmpty());
         Assertions.assertFalse(pool
-                .existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertFalse(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+                .existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertFalse(pool.existsInPool(remoteAddress));
 
         Object[] moo2 = new Object[1];
         CountDownLatch latch2 = new CountDownLatch(1);
@@ -210,7 +265,7 @@ class TestMysterServerPoolImpl {
             latch2.countDown();
         }));
 
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
 
         latch2.await(30, TimeUnit.SECONDS);
 
@@ -218,15 +273,15 @@ class TestMysterServerPoolImpl {
 
         Assertions.assertTrue(pool.existsInPool(identity2));
         Assertions.assertFalse(pool
-                .existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+                .existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         Assertions.assertTrue(pool.existsInPool(pool.lookupIdentityFromName(externalName).get()));
     }
 
     @Test
     void businessCardSuggestionCarriesExpectedIdentityIntoStatsRefresh() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         PublicKeyIdentity expectedIdentity = new PublicKeyIdentity(
                 identity.getMainIdentity().orElseThrow().getPublic());
         MysterDatagram datagram = protocol.getDatagram();
@@ -245,7 +300,7 @@ class TestMysterServerPoolImpl {
     @Test
     void explicitResolutionReturnsThePoolServerWithStatsIdentity() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
 
         MysterServer resolved = pool.resolveServer(address).get(2, TimeUnit.SECONDS);
 
@@ -260,7 +315,7 @@ class TestMysterServerPoolImpl {
     @Test
     void explicitResolutionKeepsStatsWithoutIdentityAddressBased() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         lookup.get(address).remove(ServerStatsCard.IDENTITY);
 
         MysterServer resolved = pool.resolveServer(address).get(2, TimeUnit.SECONDS);
@@ -272,7 +327,7 @@ class TestMysterServerPoolImpl {
     @Test
     void completedRefreshCanBeRequestedAgainFromListener() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         var second = new AtomicReference<PromiseFuture<MysterServer>>();
         var secondAlreadyDone = new AtomicBoolean();
         var callbacks = new AtomicInteger();
@@ -303,17 +358,17 @@ class TestMysterServerPoolImpl {
     @Test
     void concurrentExplicitResolutionSharesInflightWork() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
-        var pending = new AtomicReference<AsyncContext<MessagePak>>();
+        MysterAddress address = remoteAddress;
+        var pending = new AtomicReference<AsyncContext<ServerStatsCard>>();
         MysterDatagram datagram = protocol.getDatagram();
-        Mockito.doReturn(PromiseFuture.<MessagePak>newPromiseFuture(pending::set))
+        Mockito.doReturn(PromiseFuture.<ServerStatsCard>newPromiseFuture(pending::set))
                 .when(datagram).getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
 
         PromiseFuture<MysterServer> first = pool.resolveServer(address);
         PromiseFuture<MysterServer> second = pool.resolveServer(address);
 
         Assertions.assertNotSame(first, second);
-        pending.get().setResult(lookup.get(address));
+        pending.get().setResult(ServerStatsCard.decode(lookup.get(address), false));
         Assertions.assertSame(first.get(2, TimeUnit.SECONDS), second.get(2, TimeUnit.SECONDS));
         Mockito.verify(protocol.getDatagram(), Mockito.times(1))
                 .getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
@@ -322,9 +377,9 @@ class TestMysterServerPoolImpl {
     @Test
     void cancellingOneResolutionDoesNotCancelOtherCallersOrRestartSharedWork() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
-        var pending = new AtomicReference<AsyncContext<MessagePak>>();
-        PromiseFuture<MessagePak> stats = PromiseFuture.newPromiseFuture(pending::set);
+        MysterAddress address = remoteAddress;
+        var pending = new AtomicReference<AsyncContext<ServerStatsCard>>();
+        PromiseFuture<ServerStatsCard> stats = PromiseFuture.newPromiseFuture(pending::set);
         MysterDatagram datagram = protocol.getDatagram();
         Mockito.doReturn(stats).when(datagram)
                 .getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
@@ -336,7 +391,7 @@ class TestMysterServerPoolImpl {
 
         Assertions.assertFalse(second.isCancelled());
         Assertions.assertFalse(stats.isCancelled());
-        pending.get().setResult(lookup.get(address));
+        pending.get().setResult(ServerStatsCard.decode(lookup.get(address), false));
         MysterServer resolved = second.get(2, TimeUnit.SECONDS);
         Assertions.assertSame(resolved, third.get(2, TimeUnit.SECONDS));
         Assertions.assertSame(resolved, pool.getCachedMysterServer(address).orElseThrow());
@@ -348,9 +403,9 @@ class TestMysterServerPoolImpl {
     @Test
     void cancellingEveryResolutionStillAllowsThePoolToLearnTheServer() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
-        var pending = new AtomicReference<AsyncContext<MessagePak>>();
-        PromiseFuture<MessagePak> stats = PromiseFuture.newPromiseFuture(pending::set);
+        MysterAddress address = remoteAddress;
+        var pending = new AtomicReference<AsyncContext<ServerStatsCard>>();
+        PromiseFuture<ServerStatsCard> stats = PromiseFuture.newPromiseFuture(pending::set);
         MysterDatagram datagram = protocol.getDatagram();
         Mockito.doReturn(stats).when(datagram)
                 .getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
@@ -361,7 +416,7 @@ class TestMysterServerPoolImpl {
         PromiseFuture<MysterServer> second = pool.resolveServer(address);
         first.cancel();
         second.cancel();
-        pending.get().setResult(lookup.get(address));
+        pending.get().setResult(ServerStatsCard.decode(lookup.get(address), false));
 
         Assertions.assertTrue(refreshed.await(2, TimeUnit.SECONDS));
         Assertions.assertTrue(pool.getCachedMysterServer(address).isPresent());
@@ -375,7 +430,7 @@ class TestMysterServerPoolImpl {
     @Test
     void explicitResolutionRetriesDeadCacheAndFailureCleansInflightEntry() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         MessagePak stats = lookup.remove(address);
 
         PromiseFuture<MysterServer> failed = pool.resolveServer(address);
@@ -415,7 +470,7 @@ class TestMysterServerPoolImpl {
     @Test
     void businessCardSuggestionRejectsMismatchedStatsIdentity() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         Identity otherIdentity = new Identity("business-card-mismatch.keystore", tempDir.toFile());
         PublicKeyIdentity advertisedIdentity = new PublicKeyIdentity(
                 otherIdentity.getMainIdentity().orElseThrow().getPublic());
@@ -434,7 +489,7 @@ class TestMysterServerPoolImpl {
     @Test
     void unsupportedBidirectionalStatsDoesNotRetryLegacyStats() throws Exception {
         pool = createPool();
-        MysterAddress address = MysterAddress.createMysterAddress("127.0.0.1");
+        MysterAddress address = remoteAddress;
         MysterDatagram datagram = protocol.getDatagram();
         Mockito.doReturn(PromiseFuture.newPromiseFutureException(
                 new IOException("Transaction type unknown")))
@@ -462,7 +517,7 @@ class TestMysterServerPoolImpl {
             sem.signal();
         }));
         
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
         sem.getLock();
         
         pool.suggestAddress("192.168.1.2");
@@ -472,20 +527,19 @@ class TestMysterServerPoolImpl {
         
         PublicKeyIdentity identityPublic = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
         Assertions.assertTrue(pool.existsInPool(identityPublic));
-        Assertions.assertFalse(pool.existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertFalse(pool.existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         
-        var localHost = pool.getCachedMysterServer(MysterAddress.createMysterAddress("127.0.0.1")).get();
+        var remoteHost = pool.getCachedMysterServer(remoteAddress).get();
         var lanHost = pool.getCachedMysterServer(MysterAddress.createMysterAddress("192.168.1.2")).get();
         
-        Assertions.assertEquals(localHost.getIdentity(), lanHost.getIdentity());
+        Assertions.assertEquals(remoteHost.getIdentity(), lanHost.getIdentity());
     }
     
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void testAddressImplSwicharoo(boolean shouldChangePort) throws Exception {
-        MysterAddress oneTwoSeven = MysterAddress.createMysterAddress("127.0.0.1");
-        MessagePak mml = lookup.get(oneTwoSeven);
+        MessagePak mml = lookup.get(remoteAddress);
         
         MessagePak copyMml = copyOf(mml);
         byte[] identOld = copyMml.getByteArray(ServerStatsCard.IDENTITY).orElse(null);
@@ -495,7 +549,7 @@ class TestMysterServerPoolImpl {
             copyMml.putInt(ServerStatsCard.PORT, 1234);
         }
         
-        lookup.put(oneTwoSeven, copyMml);
+        lookup.put(remoteAddress, copyMml);
         
         pool = createPool();
         
@@ -521,7 +575,7 @@ class TestMysterServerPoolImpl {
             }
         });
         
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
         sem.getLock();
 
         PublicKeyIdentity identityPublic = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
@@ -529,7 +583,7 @@ class TestMysterServerPoolImpl {
         Assertions.assertFalse(pool.existsInPool(identityPublic));
         Assertions.assertEquals(1, refreshedServers.size());
         
-        var addressIdentity =  new MysterAddressIdentity(shouldChangePort ? MysterAddress.createMysterAddress("127.0.0.1:1234") : MysterAddress.createMysterAddress("127.0.0.1"));
+        var addressIdentity =  new MysterAddressIdentity(shouldChangePort ? MysterAddress.createMysterAddress("192.0.2.1:1234") : remoteAddress);
         Assertions.assertTrue(pool.existsInPool(addressIdentity));
             
         // Restore identity to stats and update lookup
@@ -537,12 +591,12 @@ class TestMysterServerPoolImpl {
         if (identOld != null) {
             restored.putByteArray(ServerStatsCard.IDENTITY, identOld);
         }
-        lookup.put(oneTwoSeven, restored);
+        lookup.put(remoteAddress, restored);
         if (shouldChangePort) {
-            lookup.put(new MysterAddress(oneTwoSeven.getInetAddress(), 1234), restored);
+            lookup.put(new MysterAddress(remoteAddress.getInetAddress(), 1234), restored);
         }
         
-        pool.refreshMysterServer(oneTwoSeven);
+        pool.refreshMysterServer(remoteAddress);
         
         sem.getLock();
         sem.getLock();
@@ -557,7 +611,7 @@ class TestMysterServerPoolImpl {
         Assertions.assertEquals(0, refreshedServers.get(0).getAddresses().length);
         Assertions.assertEquals(1, refreshedServers.get(1).getAddresses().length);
         if (shouldChangePort) {
-            Assertions.assertTrue(pool.getCachedMysterServer(oneTwoSeven).isEmpty());
+            Assertions.assertTrue(pool.getCachedMysterServer(remoteAddress).isEmpty());
         }
     }
     
@@ -613,7 +667,7 @@ class TestMysterServerPoolImpl {
             sem.signal();
         }));
         
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
         pool.suggestAddress("192.168.1.2");
         
         sem.getLock();
@@ -627,12 +681,12 @@ class TestMysterServerPoolImpl {
         
         PublicKeyIdentity identityPublic = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
         Assertions.assertTrue(pool.existsInPool(identityPublic));
-        Assertions.assertFalse(pool.existsInPool(new MysterAddressIdentity(MysterAddress.createMysterAddress("127.0.0.1"))));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertFalse(pool.existsInPool(new MysterAddressIdentity(remoteAddress)));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         
-        var localHost = pool.getCachedMysterServer(MysterAddress.createMysterAddress("127.0.0.1")).get();
+        var remoteHost = pool.getCachedMysterServer(remoteAddress).get();
         var lanHost = pool.getCachedMysterServer(MysterAddress.createMysterAddress("192.168.1.2")).get();
-        Assertions.assertEquals(localHost.getIdentity(), lanHost.getIdentity());
+        Assertions.assertEquals(remoteHost.getIdentity(), lanHost.getIdentity());
         
         var serverFromCache = pool.getCachedMysterServer(identityPublic).get();
         
@@ -656,7 +710,7 @@ class TestMysterServerPoolImpl {
             sem.signal();
         }));
         
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
         pool.suggestAddress("192.168.1.2");
         
         sem.getLock();
@@ -666,7 +720,7 @@ class TestMysterServerPoolImpl {
         
         PublicKeyIdentity identityPublic = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
         Assertions.assertTrue(pool.existsInPool(identityPublic));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("192.168.1.2")));
         
         var serverFromCache = pool.getCachedMysterServer(identityPublic);
@@ -697,7 +751,7 @@ class TestMysterServerPoolImpl {
             sem.signal();
         }));
         
-        pool.suggestAddress("127.0.0.1");
+        pool.suggestAddress(remoteAddress.toString());
         
        sem.getLock();
         
@@ -705,7 +759,7 @@ class TestMysterServerPoolImpl {
         
         PublicKeyIdentity identityPublic = new PublicKeyIdentity(identity.getMainIdentity().get().getPublic());
         Assertions.assertTrue(pool.existsInPool(identityPublic));
-        Assertions.assertTrue(pool.existsInPool(MysterAddress.createMysterAddress("127.0.0.1")));
+        Assertions.assertTrue(pool.existsInPool(remoteAddress));
         
         var serverFromCache = pool.getCachedMysterServer(identityPublic).get();
         Assertions.assertEquals(serverFromCache.getAddresses().length, 1);
@@ -1089,8 +1143,8 @@ class TestMysterServerPoolImpl {
         var address = MysterAddress.createMysterAddress("24.20.25.66");
         var wrong = new Identity("wrong-key.keystore", tempDir.toFile());
         var claim = new PublicKeyIdentity(wrong.getMainIdentity().orElseThrow().getPublic());
-        var pending = new AtomicReference<AsyncContext<MessagePak>>();
-        var firstReply = PromiseFuture.<MessagePak>newPromiseFuture(pending::set);
+        var pending = new AtomicReference<AsyncContext<ServerStatsCard>>();
+        var firstReply = PromiseFuture.<ServerStatsCard>newPromiseFuture(pending::set);
         var datagram = protocol.getDatagram();
         var actual = identity.getMainIdentity().orElseThrow().getPublic();
         Mockito.doReturn(firstReply).when(datagram).getBidirectionalServerStats(Mockito.argThat(
@@ -1101,7 +1155,7 @@ class TestMysterServerPoolImpl {
             pool.suggestAddress(address, claim);
             Mockito.verify(datagram, Mockito.timeout(3000).times(2))
                     .getBidirectionalServerStats(Mockito.any(ParamBuilder.class));
-            pending.get().setResult(lookup.get(address));
+            pending.get().setResult(ServerStatsCard.decode(lookup.get(address), false));
             var server = first.get(3, TimeUnit.SECONDS);
             TrackerUtils.INVOKER.waitForThread();
             Assertions.assertFalse(pool.existsInPool(claim));
@@ -1138,8 +1192,8 @@ class TestMysterServerPoolImpl {
             lookup.get(old).remove(ServerStatsCard.PORT);
         }
         var current = new MysterAddress(old.getInetAddress(), 7000);
-        var pending = new AtomicReference<AsyncContext<MessagePak>>();
-        var oldReply = PromiseFuture.<MessagePak>newPromiseFuture(pending::set);
+        var pending = new AtomicReference<AsyncContext<ServerStatsCard>>();
+        var oldReply = PromiseFuture.<ServerStatsCard>newPromiseFuture(pending::set);
         var datagram = protocol.getDatagram();
         Mockito.doReturn(oldReply).when(datagram).getBidirectionalServerStats(
                 Mockito.argThat(p -> p.getAddress().orElseThrow().equals(old)));
@@ -1147,7 +1201,7 @@ class TestMysterServerPoolImpl {
         try {
             var first = pool.resolveServer(old);
             var server = pool.resolveServer(current).get(3, TimeUnit.SECONDS);
-            pending.get().setResult(lookup.get(old));
+            pending.get().setResult(ServerStatsCard.decode(lookup.get(old), false));
             Assertions.assertThrows(ExecutionException.class, () -> first.get(3, TimeUnit.SECONDS));
             Assertions.assertArrayEquals(new MysterAddress[] {current}, server.getAddresses());
         } finally {
@@ -1292,14 +1346,18 @@ class TestMysterServerPoolImpl {
         throw new AssertionError("Unexpected protocol call: " + invocation.getMethod());
     }
 
-    private PromiseFuture<MessagePak> serverStats(ParamBuilder params) {
+    private PromiseFuture<ServerStatsCard> serverStats(ParamBuilder params) {
         MysterAddress address = params.getAddress().orElseThrow();
         MessagePak stats = lookup.get(address);
         if (stats == null) {
             return PromiseFuture.newPromiseFutureException(new IOException("Fake timeout"));
         }
 
-        return PromiseFuture.newPromiseFuture(stats);
+        try {
+            return PromiseFuture.newPromiseFuture(ServerStatsCard.decode(stats, false));
+        } catch (IOException failure) {
+            return PromiseFuture.newPromiseFutureException(failure);
+        }
     }
 
     private PromiseFuture<PingResponse> ping(ParamBuilder params) {

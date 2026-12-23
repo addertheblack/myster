@@ -153,7 +153,7 @@ class TestClientWindowProvider {
     @Test void discoveryCreatesNoWindowUntilStatsSupplyAPublicKey() throws Exception {
         var id = identity();
         var pending = new AtomicReference<AsyncContext<MysterServer>>();
-        when(servers.resolveServer(any())).thenReturn(PromiseFuture.newPromiseFuture(pending::set));
+        when(servers.resolveDirectServer(any())).thenReturn(PromiseFuture.newPromiseFuture(pending::set));
         var opening = open();
         verifyNoInteractions(factory);
         assertNotNull(cancel.get());
@@ -168,14 +168,14 @@ class TestClientWindowProvider {
 
     @Test void unreachableServerReportsFailureAndCanBeRetriedWithoutAProvisionalWindow() throws Exception {
         var failure = new IOException("No response");
-        when(servers.resolveServer(any())).thenReturn(PromiseFuture.newPromiseFutureException(failure));
+        when(servers.resolveDirectServer(any())).thenReturn(PromiseFuture.newPromiseFutureException(failure));
         assertThrows(java.util.concurrent.ExecutionException.class, () -> open().get(5, TimeUnit.SECONDS));
         flush();
         verifyNoInteractions(factory);
         verify(closeProgress).run();
         verify(provider).showLookupFailure(address("192.0.2.1"), failure);
         var reachable = server(identity());
-        when(servers.resolveServer(any())).thenReturn(PromiseFuture.newPromiseFuture(reachable));
+        when(servers.resolveDirectServer(any())).thenReturn(PromiseFuture.newPromiseFuture(reachable));
         assertSame(window, open().get(5, TimeUnit.SECONDS));
         verify(factory, times(1)).apply(any());
     }
@@ -183,7 +183,7 @@ class TestClientWindowProvider {
     @Test void cancellingProgressCancelsTheApiRequestAndSuppressesLateCreation() throws Exception {
         var pending = new AtomicReference<AsyncContext<MysterServer>>();
         PromiseFuture<MysterServer> request = PromiseFuture.newPromiseFuture(pending::set);
-        when(servers.resolveServer(any())).thenReturn(request);
+        when(servers.resolveDirectServer(any())).thenReturn(request);
         var opening = open();
         SwingUtilities.invokeAndWait(() -> cancel.get().run());
         pending.get().setResult(server(identity()));
@@ -198,7 +198,7 @@ class TestClientWindowProvider {
     @Test void statsWithoutAPublicKeyCannotCreateAWindow() throws Exception {
         var server = mock(MysterServer.class);
         when(server.getIdentity()).thenReturn(new MysterAddressIdentity(address("192.0.2.1")));
-        when(servers.resolveServer(any())).thenReturn(PromiseFuture.newPromiseFuture(server));
+        when(servers.resolveDirectServer(any())).thenReturn(PromiseFuture.newPromiseFuture(server));
         assertThrows(java.util.concurrent.ExecutionException.class, () -> open().get(5, TimeUnit.SECONDS));
         flush();
         verifyNoInteractions(factory);
@@ -207,7 +207,7 @@ class TestClientWindowProvider {
 
     @Test void apiRequestCancellationClosesProgressWithoutCreatingAWindowOrShowingAnError() throws Exception {
         PromiseFuture<MysterServer> request = PromiseFuture.newPromiseFuture(_ -> {});
-        when(servers.resolveServer(any())).thenReturn(request);
+        when(servers.resolveDirectServer(any())).thenReturn(request);
         var opening = open();
         request.cancel();
         flush();
@@ -219,7 +219,7 @@ class TestClientWindowProvider {
 
     @Test void cancellationAfterDiscoveryButBeforeEdtDispatchSkipsWindowCreation() throws Exception {
         PromiseFuture<MysterServer> request = PromiseFuture.newPromiseFuture(server(identity()));
-        when(servers.resolveServer(any())).thenReturn(request);
+        when(servers.resolveDirectServer(any())).thenReturn(request);
         SwingUtilities.invokeAndWait(() -> {
             var opening = provider.openWindow(address("192.0.2.1"), Optional.empty(),
                     Optional.empty(), Optional.empty());
@@ -235,7 +235,7 @@ class TestClientWindowProvider {
     @Test void windowCreationFailureCompletesTheOpeningAndClosesProgress() throws Exception {
         var reachable = server(identity());
         var failure = new IllegalStateException("Could not create window");
-        when(servers.resolveServer(any())).thenReturn(PromiseFuture.newPromiseFuture(reachable));
+        when(servers.resolveDirectServer(any())).thenReturn(PromiseFuture.newPromiseFuture(reachable));
         when(factory.apply(any())).thenThrow(failure);
         var opening = open();
         var thrown = assertThrows(java.util.concurrent.ExecutionException.class,
